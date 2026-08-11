@@ -179,8 +179,10 @@ def main(argv=None):
                 def on_token(t, buf=buf, live=live):
                     buf.append(t)
                     live.update(Markdown("".join(buf)))
+                def on_tool(name, buf=buf, live=live):
+                    live.update(Markdown("".join(buf) + f"\n\n*running `{name}`…*"))
                 text = agent.run(client, model, [system] + state.messages, TOOLS,
-                                 on_token=on_token)
+                                 on_token=on_token, on_tool=on_tool)
         except Exception as e:
             logger.exception("agent.run failed for line: %r", line)
             console.print(f"[red]LLM error:[/] {e} — turn discarded, try again.")

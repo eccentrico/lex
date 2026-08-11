@@ -6,22 +6,35 @@ from types import SimpleNamespace
 logger = logging.getLogger(__name__)
 
 
-def run(client, model, messages, tools, max_iters=20, on_token=None) -> str:
+def run(client, model, messages, tools, max_iters=20, on_token=None, on_tool=None,
+        max_tokens=None) -> str:
     """One conversational turn. Appends to `messages` in place; returns final text.
 
     `on_token` is called with each text fragment as it streams in (only the
     text content, never tool-call args) — pass it to make replies render
     incrementally instead of appearing all at once. Omit it for the plain
     blocking call used by research passes and tests.
+
+    `on_tool` is called with a tool's name right before it runs — a tool call
+    is a network round trip the LLM streaming above gives no feedback on, so
+    without this the UI goes silent (and looks hung) for however long the
+    handler takes.
+
+    `max_tokens` bounds each completion. Left unset for interactive chat
+    (a reply shouldn't be cut off); the research pipeline passes an explicit
+    value because an uncapped call asking for several sections of prose plus
+    a verdict has no ceiling on how long the provider can take to generate it.
     """
     schemas = [{"type": "function", "function": t["schema"]}
                for t in tools.values()] or None
+    extra = {"max_tokens": max_tokens} if max_tokens is not None else {}
     for _ in range(max_iters):
         if on_token is None:
             msg = client.chat.completions.create(
-                model=model, messages=messages, tools=schemas).choices[0].message
+                model=model, messages=messages, tools=schemas,
+                **extra).choices[0].message
         else:
-            msg = _stream(client, model, messages, schemas, on_token)
+            msg = _stream(client, model, messages, schemas, on_token, extra)
         if not msg.tool_calls:
             text = msg.content or ""
             messages.append({"role": "assistant", "content": text})
@@ -29,12 +42,14 @@ def run(client, model, messages, tools, max_iters=20, on_token=None) -> str:
         messages.append({"role": "assistant", "content": msg.content or "",
                          "tool_calls": [tc.model_dump() for tc in msg.tool_calls]})
         for tc in msg.tool_calls:
+            if on_tool is not None:
+                on_tool(tc.function.name)
             messages.append({"role": "tool", "tool_call_id": tc.id,
                              "content": _call(tools, tc)})
     return "(stopped: hit max tool iterations — ask me to continue)"
 
 
-def _stream(client, model, messages, schemas, on_token):
+def _stream(client, model, messages, schemas, on_token, extra=None):
     """Consume an SSE stream, firing on_token per text delta, and return an
     object shaped like the non-streaming `.choices[0].message` (content +
     tool_calls) — tool-call fragments arrive keyed by index and have to be
@@ -42,7 +57,8 @@ def _stream(client, model, messages, schemas, on_token):
     content = []
     calls: dict[int, dict] = {}
     for chunk in client.chat.completions.create(
-            model=model, messages=messages, tools=schemas, stream=True):
+            model=model, messages=messages, tools=schemas, stream=True,
+            **(extra or {})):
         delta = chunk.choices[0].delta
         if delta.content:
             content.append(delta.content)

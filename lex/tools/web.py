@@ -115,16 +115,25 @@ def rank_results(results: list) -> list:
     return sorted(annotated, key=lambda r: r["source_rank"])
 
 
+# ddgs defaults to backend="auto", which fans a single query out across its
+# whole engine pool (wikipedia/grokipedia first, then google/yahoo/startpage/
+# duckduckgo/yandex/brave/mojeek/...) hunting for max_results — 8-12 sequential
+# HTTP round trips and 10-20s for one call. Pinning to a couple of real search
+# engines skips that cascade; duckduckgo first (what the tool advertises),
+# google as a fallback if it's rate-limited.
+_BACKEND = "duckduckgo,google"
+
+
 def handle_web_search(args: dict) -> str:
     try:
         n = int(args.get("limit", 5))
         limit = _time_limit(args.get("days"))
         query = args["query"]
         try:
-            raw = _ddgs().text(query, max_results=n, timelimit=limit) if limit \
-                else _ddgs().text(query, max_results=n)
-        except TypeError:  # older ddgs without timelimit — recency is a nicety
-            logger.warning("ddgs rejected timelimit; retrying without it")
+            raw = _ddgs().text(query, max_results=n, timelimit=limit, backend=_BACKEND) if limit \
+                else _ddgs().text(query, max_results=n, backend=_BACKEND)
+        except TypeError:  # older ddgs without timelimit/backend kwargs
+            logger.warning("ddgs rejected timelimit/backend kwarg; retrying without it")
             raw = _ddgs().text(query, max_results=n)
         return _ok(rank_results(raw))
     except Exception as e:
