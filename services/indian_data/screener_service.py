@@ -25,10 +25,15 @@ logger = logging.getLogger(__name__)
 _CACHE: dict[str, dict[str, Any]] = {}
 _CACHE_MAX_SIZE = 500
 _CACHE_TTL_HOURS = int(os.getenv("SCREENER_CACHE_TTL_HOURS", "24"))
-_BSE_DELAY_SEC = float(os.getenv("BSE_API_DELAY_SEC", "2.5"))
 # Only one stock's 11-request Screener.in sequence runs at a time, even when
 # the fundamental analyst spawns 5 parallel workers.  Without this, bursts of
-# 55 concurrent requests trigger immediate 429 rate-limiting.
+# 55 concurrent requests trigger immediate 429 rate-limiting. Because that
+# semaphore already rules out concurrent bursts, the per-request delay below
+# only has to avoid one client hammering the site back-to-back — it doesn't
+# need to be the multi-second gap a burst guard would need. 2.5s here meant
+# one uncached symbol paid ~27.5s of pure sleep (11 requests) before any
+# network time; 0.3s keeps the same politeness with a ~3.3s floor instead.
+_BSE_DELAY_SEC = float(os.getenv("BSE_API_DELAY_SEC", "0.3"))
 _SCREENER_GATE = threading.Semaphore(1)
 
 HEADERS = {

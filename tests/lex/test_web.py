@@ -13,9 +13,9 @@ class FakeDDGS:
         self.results = results if results is not None else [
             {"title": "t", "href": "http://x", "body": "b"}] * 10
 
-    def text(self, q, max_results=5, timelimit=None):
+    def text(self, q, max_results=5, timelimit=None, backend=None):
         FakeDDGS.last_kwargs = {"q": q, "max_results": max_results,
-                                "timelimit": timelimit}
+                                "timelimit": timelimit, "backend": backend}
         return self.results[:max_results]
 
 
@@ -28,6 +28,14 @@ def _search(monkeypatch, results=None, **args):
 
 def test_web_search_respects_limit(monkeypatch):
     assert len(_search(monkeypatch, limit=3)) == 3
+
+
+def test_web_search_pins_backend_away_from_auto_fanout(monkeypatch):
+    """ddgs defaults to backend="auto", which tries its whole engine pool
+    (10+ sequential requests) per call — regression guard for that."""
+    _search(monkeypatch)
+    assert FakeDDGS.last_kwargs["backend"] == web._BACKEND
+    assert FakeDDGS.last_kwargs["backend"] != "auto"
 
 
 @pytest.mark.parametrize("url,tier", [

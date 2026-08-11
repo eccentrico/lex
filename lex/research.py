@@ -74,6 +74,12 @@ def _pass_brief(stage: str, symbol: str, brief: str, context: str,
     return "\n\n".join(parts)
 
 
+# Bounds the synthesis completion. Real saved reports run ~800-1300 tokens
+# for this call (well under the passes it's condensing) — 6000 is a firm
+# ceiling with generous headroom, not a value truncation has to respect.
+_SYNTHESIS_MAX_TOKENS = 6000
+
+
 def _synthesize(symbol: str, brief: str, context: str, passes: dict) -> dict:
     from lex import agent, llm, prompt
     body = "\n\n".join(f"### {k.upper()} PASS\n{v}" for k, v in passes.items())
@@ -86,7 +92,8 @@ def _synthesize(symbol: str, brief: str, context: str, passes: dict) -> dict:
                 {"role": "user", "content": f"{user}\n\n{body}"}]
     # no tools: everything this call needs is already in the passes above, and a
     # synthesis that goes fetching is a synthesis that skipped reading them.
-    text = agent.run(llm.make_client(), llm.default_model(), messages, {})
+    text = agent.run(llm.make_client(), llm.default_model(), messages, {},
+                     max_tokens=_SYNTHESIS_MAX_TOKENS)
     return _parse_sections(text)
 
 

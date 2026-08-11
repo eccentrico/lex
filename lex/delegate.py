@@ -19,6 +19,15 @@ RESEARCH_FUND_TOOL_NAMES = frozenset({
     "fund_search", "fund_quote", "fund_history", "web_search", "web_fetch"})
 
 
+# Bounds worst-case completion time instead of leaving it open-ended
+# (observed multi-minute single completions with nothing else running). Set
+# from real saved reports, not a guess: facts/narrative land ~3-4k tokens,
+# bear runs longest at up to ~6k (it has two passes' worth of claims to
+# attack) — 8000 leaves headroom above the largest observed real pass rather
+# than sitting at the edge of truncating it.
+_PASS_MAX_TOKENS = 8000
+
+
 def run_pass(brief: str, pass_type: str, tools: frozenset = RESEARCH_TOOL_NAMES) -> str:
     """Run one research-pipeline pass over `tools`; return its report text."""
     from lex import agent, llm, prompt
@@ -28,4 +37,5 @@ def run_pass(brief: str, pass_type: str, tools: frozenset = RESEARCH_TOOL_NAMES)
         {"role": "system", "content": prompt.subagent_prompt(pass_type)},
         {"role": "user", "content": brief},
     ]
-    return agent.run(llm.make_client(), llm.default_model(), messages, sub_tools)
+    return agent.run(llm.make_client(), llm.default_model(), messages, sub_tools,
+                     max_tokens=_PASS_MAX_TOKENS)

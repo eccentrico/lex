@@ -107,6 +107,16 @@ def test_handler_exception_becomes_error_result():
     assert agent.run(c, "m", msgs, tools) == "ok"
 
 
+def test_on_tool_fires_with_tool_name_before_execution():
+    log = []
+    c = FakeClient([_resp(tool_calls=[_tc("1", "echo", '{"x": 1}')]),
+                    _resp(content="done")])
+    msgs = [{"role": "user", "content": "go"}]
+    seen = []
+    agent.run(c, "m", msgs, _tools(log), on_tool=seen.append)
+    assert seen == ["echo"]
+
+
 def test_max_iters_stops():
     c = FakeClient([_resp(tool_calls=[_tc(str(i), "echo", "{}")]) for i in range(5)])
     out = agent.run(c, "m", [{"role": "user", "content": "go"}], _tools([]), max_iters=3)
