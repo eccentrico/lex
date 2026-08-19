@@ -56,6 +56,30 @@ Reports are saved under `~/.lex/research/<SYMBOL>/` as JSON plus rendered
 markdown, and a repeat run on the same symbol comes back as an update —
 what changed since last time — rather than a fresh essay.
 
+## Telegram
+
+The same Lex, driven from your phone — same tools, same commands, same
+sessions on disk (`/resume` reaches terminal sessions too).
+
+```bash
+.venv/bin/python -m lex.telegram
+```
+
+Two extra `.env` values:
+
+```
+TELEGRAM_BOT_TOKEN=...      # from @BotFather
+TELEGRAM_ALLOWED_IDS=123456 # your numeric id, from @userinfobot; comma-separated for more
+```
+
+The allowlist is checked on the *sender's* id before anything reaches the
+agent, and the bot refuses to start without one — Lex can read your portfolio
+and order book, and anyone who learns the bot's handle can message it.
+
+One turn at a time: a `/research` run blocks the bot for its duration, with
+progress reported as it goes. Messages you send meanwhile wait in Telegram's
+queue and get answered after.
+
 ## Test
 
 ```bash

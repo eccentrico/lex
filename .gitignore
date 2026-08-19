@@ -3,6 +3,8 @@ __pycache__/
 *.pyc*
 .venv/
 .venv
+.lex_env/
+.lex_env
 .vscode/
 .env
 .env.local

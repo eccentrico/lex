@@ -32,6 +32,11 @@ lex
 `KITE_PASSWORD`, `KITE_TOTP_SECRET`) and the LLM endpoint
 (`OPENAI_API_KEY`/`OPENAI_BASE_URL`) — `lex/llm.py` talks to whatever
 OpenAI-compatible endpoint `OPENAI_BASE_URL` points at (DeepSeek today).
+The Telegram front end adds `TELEGRAM_BOT_TOKEN` and `TELEGRAM_ALLOWED_IDS`.
+
+```bash
+.venv/bin/python -m lex.telegram         # same agent, over the Bot API
+```
 
 ## Tests
 
@@ -64,6 +69,8 @@ lex/
   __main__.py      # python -m lex -> REPL entry point
   repl.py          # readline loop, rich markdown, /new /resume /memory /sessions
                    #   /research /reports /quit
+                   #   turn() is the shared turn logic both front ends call
+  telegram.py      # python -m lex.telegram -> Bot API long-poll front end
   agent.py         # messages -> LLM -> tool calls -> results -> repeat
   llm.py           # openai SDK client on OPENAI_BASE_URL
   prompt.py        # persona + market-pulse/research/analysis playbooks
@@ -135,6 +142,26 @@ subagent's web research from reaching anything stateful. If you add a new
 read-only market tool, decide *consciously* whether research subagents
 should get it too — `RESEARCH_TOOL_NAMES` doesn't grow automatically with
 `TOOLS`.
+
+## Front ends
+
+`lex/repl.py` and `lex/telegram.py` are both thin drivers over
+`repl.turn(client, model, state, line, on_token=, on_tool=)`, which owns the
+persistence rule: tool-call intermediates never reach the JSONL, and the user
+and assistant turns are written together only after a successful reply (a
+failed turn rolls the user message back out). Add a front end by calling
+`turn()` and `handle_command()`; don't re-implement that rule.
+
+Telegram specifics worth not re-deriving: the allowlist (`TELEGRAM_ALLOWED_IDS`)
+is checked on `message.from.id`, never `chat.id` — they diverge the moment a
+group is involved — and it fails closed, because Lex exposes `portfolio_status`,
+`order_book` and `memory_save`. The `getUpdates` offset is acked *before* the
+turn runs (at-most-once: replaying a crashed `deep_research` costs minutes and
+writes a duplicate report), and `skip_backlog()` offsets past whatever queued
+while the bot was down — Telegram retains undelivered updates for ~24h, and
+replaying yesterday's `/research` on every restart is not a feature. Replies go out as plain text with no `parse_mode`,
+chunked at 4000 chars on line boundaries — MarkdownV2 needs every `#`, `-`,
+`.` and `(` escaped and answers a miss with a 400.
 
 ## Notable gotchas
 

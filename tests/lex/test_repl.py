@@ -151,3 +151,33 @@ def test_configure_logging_is_file_only(lex_home_tmp):
     assert not any(type(h) is logging.StreamHandler for h in root.handlers)
     logging.basicConfig(level=logging.INFO)
     assert not any(type(h) is logging.StreamHandler for h in root.handlers)
+
+
+def test_research_reports_progress_through_an_external_notify(lex_home_tmp,
+                                                              fake_pipeline):
+    """The Telegram driver passes notify instead of getting a console spinner."""
+    seen = []
+    repl.handle_command("/research TCS", _state(lex_home_tmp), notify=seen.append)
+    assert seen[0] == repl._STAGES["facts"]
+    assert repl._STAGES["bear"] in seen and repl._STAGES["synthesis"] in seen
+
+
+def test_turn_persists_both_messages_only_on_success(lex_home_tmp, monkeypatch):
+    monkeypatch.setattr("lex.agent.run", lambda *a, **k: "the answer")
+    s = _state(lex_home_tmp)
+    assert repl.turn(None, None, s, "what's up") == "the answer"
+    assert [m["content"] for m in s.messages] == ["what's up", "the answer"]
+    assert [m["content"] for m in sessions.load(s.session)] == \
+        ["what's up", "the answer"]
+
+
+def test_turn_rolls_the_user_message_back_when_the_llm_fails(lex_home_tmp,
+                                                             monkeypatch):
+    """A discarded turn must leave no dangling question in a resumed session."""
+    monkeypatch.setattr("lex.agent.run",
+                        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    s = _state(lex_home_tmp)
+    with pytest.raises(RuntimeError):
+        repl.turn(None, None, s, "what's up")
+    assert s.messages == []
+    assert sessions.load(s.session) == []

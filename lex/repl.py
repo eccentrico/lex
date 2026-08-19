@@ -1,5 +1,11 @@
-"""Plain REPL: input() in, rich-rendered markdown out."""
+"""Plain REPL: input() in, rich-rendered markdown out.
+
+The turn logic lives in turn() rather than inline in main() because
+lex/telegram.py drives the same loop over the Bot API — one copy of the
+persistence rule, two front ends.
+"""
 import argparse
+import contextlib
 import logging
 import os
 from dataclasses import dataclass, field
@@ -57,8 +63,13 @@ class State:
     messages: list = field(default_factory=list)
 
 
-def handle_command(line: str, state: State):
-    """Return reply text for /commands, None if `line` is a normal message."""
+def handle_command(line: str, state: State, notify=None):
+    """Return reply text for /commands, None if `line` is a normal message.
+
+    `notify(text)` reports pipeline progress during a slow /research. The
+    REPL leaves it unset and gets a console spinner; lex/telegram.py passes
+    one that edits a placeholder message instead.
+    """
     if not line.startswith("/"):
         return None
     cmd, *rest = line.split()
@@ -83,7 +94,7 @@ def handle_command(line: str, state: State):
     if cmd == "/memory":
         return f"{memory.memory_path()}\n\n{memory.read() or '(empty)'}"
     if cmd == "/research":
-        return _research(rest)
+        return _research(rest, notify)
     if cmd == "/reports":
         return _reports(rest)
     if cmd == "/quit":
@@ -91,7 +102,7 @@ def handle_command(line: str, state: State):
     return HELP
 
 
-def _research(rest: list):
+def _research(rest: list, notify=None):
     """/research SYM [--full] [--quick] — run the pipeline, print the report."""
     from lex import research, reports
     flags = {a for a in rest if a.startswith("-")}
@@ -102,13 +113,19 @@ def _research(rest: list):
     depth = "brief" if "--quick" in flags else "full"
     mode = "full" if "--full" in flags else "brief"
     try:
-        with console.status(_STAGES["facts"]) as status:
+        with contextlib.ExitStack() as stack:
+            if notify is None:  # nobody else is showing progress — spin in-terminal
+                status = stack.enter_context(console.status(_STAGES["facts"]))
+                notify = status.update
+            else:
+                notify(_STAGES["facts"])
             report = research.run_and_save(
                 symbol, depth=depth,
-                progress=lambda stage: status.update(_STAGES.get(stage, stage)))
+                progress=lambda stage: notify(_STAGES.get(stage, stage)))
     except Exception as e:
         logger.exception("/research failed for %s", symbol)
-        return f"[red]Research failed:[/] {e} — nothing was saved."
+        # no rich markup: this string also goes out verbatim over Telegram.
+        return f"Research failed: {e} — nothing was saved."
     tail = "" if mode == "full" else "\n\n*`/reports " + symbol + " -n 1 --full` for every section.*"
     return Markdown(reports.render(report, mode=mode) + tail)
 
@@ -143,6 +160,37 @@ def _reports(rest: list):
                                    mode="full" if "--full" in flags else "brief"))
 
 
+def turn(client, model, state: State, line: str,
+         on_token=None, on_tool=None) -> str:
+    """One chat turn: system prompt + history -> agent.run -> persisted reply.
+
+    Shared by the REPL and the Telegram driver. Re-raises whatever agent.run
+    raises, after rolling the user turn back out of `state.messages` — the
+    caller reports the failure, and a discarded turn must leave no trace.
+    """
+    from lex.tools import TOOLS
+    system = {"role": "system",
+              "content": prompt.build_system_prompt(memory.read())}
+    state.messages.append({"role": "user", "content": line})
+    try:
+        text = agent.run(client, model, [system] + state.messages, TOOLS,
+                         on_token=on_token, on_tool=on_tool)
+    except Exception:
+        state.messages.pop()
+        raise
+    # ponytail: agent.run mutates its own [system] + state.messages copy, so
+    # tool-call/tool-result intermediates never touch state.messages or the
+    # JSONL — only user + final assistant turns persist. Keeps resumed
+    # sessions clean and small; persist intermediates later if debugging needs it.
+    # Both turns are written to the JSONL together, only after a successful
+    # reply — an LLM failure above must never leave a dangling user turn
+    # with no answer in a resumed session.
+    state.messages.append({"role": "assistant", "content": text})
+    sessions.append(state.session, state.messages[-2])
+    sessions.append(state.session, state.messages[-1])
+    return text
+
+
 def main(argv=None):
     from dotenv import load_dotenv
     load_dotenv()
@@ -155,7 +203,6 @@ def main(argv=None):
         os.environ["OPENAI_BASE_URL"] = args.base_url
     model = args.model or llm.default_model()
     client = llm.make_client()
-    from lex.tools import TOOLS
     state = State(session=sessions.new_session())
     console.print(f"[bold]Lex[/] — {model}. /help for commands.")
     while True:
@@ -169,9 +216,6 @@ def main(argv=None):
         if reply is not None:
             console.print(reply)
             continue
-        system = {"role": "system",
-                  "content": prompt.build_system_prompt(memory.read())}
-        state.messages.append({"role": "user", "content": line})
         buf = []
         try:
             with Live(Markdown("*thinking…*"), console=console,
@@ -181,20 +225,9 @@ def main(argv=None):
                     live.update(Markdown("".join(buf)))
                 def on_tool(name, buf=buf, live=live):
                     live.update(Markdown("".join(buf) + f"\n\n*running `{name}`…*"))
-                text = agent.run(client, model, [system] + state.messages, TOOLS,
-                                 on_token=on_token, on_tool=on_tool)
+                turn(client, model, state, line,
+                     on_token=on_token, on_tool=on_tool)
         except Exception as e:
             logger.exception("agent.run failed for line: %r", line)
             console.print(f"[red]LLM error:[/] {e} — turn discarded, try again.")
-            state.messages.pop()
             continue
-        # ponytail: agent.run mutates its own [system] + state.messages copy, so
-        # tool-call/tool-result intermediates never touch state.messages or the
-        # JSONL — only user + final assistant turns persist. Keeps resumed
-        # sessions clean and small; persist intermediates later if debugging needs it.
-        # Both turns are written to the JSONL together, only after a successful
-        # reply — an LLM failure above must never leave a dangling user turn
-        # with no answer in a resumed session.
-        state.messages.append({"role": "assistant", "content": text})
-        sessions.append(state.session, state.messages[-2])
-        sessions.append(state.session, state.messages[-1])
