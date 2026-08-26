@@ -30,12 +30,42 @@ def test_web_search_respects_limit(monkeypatch):
     assert len(_search(monkeypatch, limit=3)) == 3
 
 
-def test_web_search_pins_backend_away_from_auto_fanout(monkeypatch):
-    """ddgs defaults to backend="auto", which tries its whole engine pool
-    (10+ sequential requests) per call — regression guard for that."""
+def test_web_search_pins_one_backend_per_call(monkeypatch):
+    """ddgs's "auto" fans out across its whole pool (10+ requests per call),
+    and a comma-list drops in-flight results when any engine raises — so one
+    named engine per call. Regression guard for both."""
     _search(monkeypatch)
-    assert FakeDDGS.last_kwargs["backend"] == web._BACKEND
-    assert FakeDDGS.last_kwargs["backend"] != "auto"
+    assert FakeDDGS.last_kwargs["backend"] == web._BACKENDS[0]
+    assert "," not in FakeDDGS.last_kwargs["backend"]
+
+
+def test_web_search_falls_through_to_the_next_backend(monkeypatch):
+    """The reason we hand-roll the loop: one blocked engine must not sink the
+    call while a healthy one is sitting behind it in the list."""
+    tried = []
+
+    class FlakyDDGS:
+        def text(self, q, max_results=5, timelimit=None, backend=None):
+            tried.append(backend)
+            if backend != web._BACKENDS[-1]:
+                raise RuntimeError("No results found.")
+            return [{"title": "t", "href": "https://nseindia.com/a"}]
+
+    monkeypatch.setattr(web, "_ddgs", lambda: FlakyDDGS())
+    out = json.loads(web.handle_web_search({"query": "x"}))
+    assert out["success"] and tried == list(web._BACKENDS)
+
+
+def test_web_search_says_unavailable_rather_than_empty(monkeypatch):
+    """Every engine blocked reads identically to "nothing matched" out of ddgs;
+    a pass that takes that for absence of evidence writes a silent hole."""
+    class DeadDDGS:
+        def text(self, q, **kw):
+            raise RuntimeError("No results found.")
+
+    monkeypatch.setattr(web, "_ddgs", lambda: DeadDDGS())
+    out = json.loads(web.handle_web_search({"query": "x"}))
+    assert not out["success"] and "un-researched" in out["error"]
 
 
 @pytest.mark.parametrize("url,tier", [
@@ -149,3 +179,67 @@ def test_web_fetch_error(monkeypatch):
         raise OSError("no network")
     monkeypatch.setattr(web.requests, "get", boom)
     assert not json.loads(web.handle_web_fetch({"url": "http://x"}))["success"]
+
+
+def test_every_configured_backend_is_a_real_single_engine():
+    """The failure this catches is silent: ddgs resolves an unknown backend
+    name to its whole engine pool rather than raising, turning one pinned
+    request into the 8-12 engine "auto" cascade. Reaches into ddgs internals
+    on purpose — there is no public way to ask.
+    """
+    from ddgs.ddgs import DDGS
+    ddgs = DDGS()
+    known = {e.name for e in ddgs._get_engines("text", "auto")}
+    for backend in web._BACKENDS:
+        assert backend in known, f"{backend} is not a ddgs engine"
+        resolved = [e.name for e in ddgs._get_engines("text", backend)]
+        assert resolved == [backend], f"{backend} resolved to {resolved}"
+
+
+def test_a_stalled_engine_does_not_drag_the_whole_chain(monkeypatch):
+    """ddgs cannot be made to abandon a hung engine, so the guard is to stop
+    starting new ones once the call has already spent its budget.
+
+    Budget of 0 stands in for "the first engine already burned it" — patching
+    time.monotonic would reach the stdlib module every thread shares.
+    """
+    tried = []
+
+    class SlowDDGS:
+        def text(self, q, max_results=5, timelimit=None, backend=None):
+            tried.append(backend)
+            raise RuntimeError("ConnectError")
+
+    monkeypatch.setattr(web, "_SEARCH_BUDGET_SECONDS", 0.0)
+    monkeypatch.setattr(web, "_ddgs", lambda: SlowDDGS())
+    assert not json.loads(web.handle_web_search({"query": "x"}))["success"]
+    assert tried == [web._BACKENDS[0]], "should not have started the others"
+
+
+def test_concurrent_searches_are_spaced_not_bursted(monkeypatch):
+    """agent.run runs a pass's tool calls concurrently, so five searches used to
+    hit one keyless engine simultaneously and all five missed. Gate is per
+    logical search — the fallback backends are separate hosts.
+
+    Real (tiny) sleeps: web.time is the stdlib module, so patching monotonic or
+    sleep on it would reach every thread in the process, pytest included.
+    """
+    import time as _t
+    from concurrent.futures import ThreadPoolExecutor
+
+    monkeypatch.setenv("LEX_SEARCH_MIN_INTERVAL", "0.05")
+    monkeypatch.setattr(web, "_last_search", 0.0)
+    starts = []
+
+    class OneShot:
+        def text(self, q, max_results=5, timelimit=None, backend=None):
+            starts.append(_t.monotonic())
+            return [{"title": "t", "href": "https://nseindia.com/a"}]
+
+    monkeypatch.setattr(web, "_ddgs", lambda: OneShot())
+    with ThreadPoolExecutor(max_workers=4) as pool:   # the burst that broke it
+        outs = list(pool.map(lambda _: web.handle_web_search({"query": "x"}), range(4)))
+
+    assert all(json.loads(o)["success"] for o in outs)
+    gaps = [b - a for a, b in zip(sorted(starts), sorted(starts)[1:])]
+    assert all(g >= 0.04 for g in gaps), gaps      # spaced, not simultaneous

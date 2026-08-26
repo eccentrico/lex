@@ -6,7 +6,10 @@ which — every result carries its domain, a source tier and any date we can
 recover.
 """
 import logging
+import os
 import re
+import threading
+import time
 from html.parser import HTMLParser
 from urllib.parse import urlparse
 
@@ -116,28 +119,96 @@ def rank_results(results: list) -> list:
 
 
 # ddgs defaults to backend="auto", which fans a single query out across its
-# whole engine pool (wikipedia/grokipedia first, then google/yahoo/startpage/
-# duckduckgo/yandex/brave/mojeek/...) hunting for max_results — 8-12 sequential
-# HTTP round trips and 10-20s for one call. Pinning to a couple of real search
-# engines skips that cascade; duckduckgo first (what the tool advertises),
-# google as a fallback if it's rate-limited.
-_BACKEND = "duckduckgo,google"
+# whole engine pool hunting for max_results — 8-12 sequential HTTP round trips
+# and 10-20s for one call. A comma-separated list looks like the fix and isn't:
+# ddgs runs those engines concurrently and waits with
+# return_when="FIRST_EXCEPTION", so one fast-failing engine discards whatever
+# the others still had in flight ("yahoo" and "bing" each return results where
+# "yahoo,bing" returns none). So: one engine per call, ours in order. The
+# healthy path is still a single round trip; the list only costs anything when
+# an engine is blocking us, which is exactly when we want the next one.
+#
+# Every name here must be a real ddgs engine. An unrecognised one does not
+# raise — ddgs silently resolves it to the ENTIRE engine pool, which is the
+# "auto" cascade this pinning exists to avoid ("bing" is not a ddgs engine and
+# did exactly that). test_web.py guards the list against that.
+_BACKENDS = ("yahoo", "duckduckgo", "startpage")
+
+
+# One dead engine can hold the whole call open. ddgs gives up on a straggler
+# after its own 5s wait, but the ThreadPoolExecutor still joins the thread when
+# its `with` block exits, so we pay the full stalled connect and get nothing for
+# it (measured: 75s on startpage, 2026-08-26). We cannot cancel that thread —
+# we can decline to start the next one. ponytail: a whole-call budget, not a
+# per-engine one, because the per-engine cost is exactly what we don't control.
+_SEARCH_BUDGET_SECONDS = 25.0
+
+
+# The keyless engines rate-limit per IP, and agent.run now fires a turn's tool
+# calls concurrently — so a research pass asking for five searches hit them all
+# at once and got five misses. Measured 2026-08-26: two sequential probes
+# returned 5 results each; the same engines inside a live run missed 73 of 73.
+# One search at a time, spaced, is the price of a keyless backend.
+#
+# ponytail: a process-global gate, so it does not help two `lex` processes, and
+# it serialises search against itself but NOT against other tools — quotes and
+# fundamentals still overlap it. A keyed API (SERPER_API_KEY) is the real fix
+# and would let this go back to full concurrency.
+# Read per call, not frozen at import: the test suite sets it to 0 (see
+# tests/conftest.py) so 250-odd tests don't sit through a real second each.
+_DEFAULT_MIN_INTERVAL = 1.0
+_rate_lock = threading.Lock()
+_last_search = 0.0
+
+
+def _min_interval() -> float:
+    return float(os.environ.get("LEX_SEARCH_MIN_INTERVAL", _DEFAULT_MIN_INTERVAL))
+
+
+def _rate_limit() -> None:
+    global _last_search
+    with _rate_lock:
+        wait = _last_search + _min_interval() - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        _last_search = time.monotonic()
+
+
+def _search(query: str, n: int, limit: str | None) -> list:
+    """First engine that answers wins; raise the last failure if none do."""
+    _rate_limit()   # once per logical search; the backends are separate hosts
+    deadline = time.monotonic() + _SEARCH_BUDGET_SECONDS
+    last = None
+    for backend in _BACKENDS:
+        try:
+            return _ddgs().text(query, max_results=n, backend=backend,
+                                **({"timelimit": limit} if limit else {}))
+        except TypeError:  # older ddgs without timelimit/backend kwargs
+            logger.warning("ddgs rejected timelimit/backend kwarg; retrying without it")
+            return _ddgs().text(query, max_results=n)
+        except Exception as e:
+            logger.info("web_search backend %s answered nothing: %s", backend, e)
+            last = e
+            if time.monotonic() >= deadline:
+                logger.info("web_search budget spent after %s; skipping the rest",
+                            backend)
+                break
+    raise last or RuntimeError("no search backends configured")
 
 
 def handle_web_search(args: dict) -> str:
     try:
-        n = int(args.get("limit", 5))
-        limit = _time_limit(args.get("days"))
-        query = args["query"]
-        try:
-            raw = _ddgs().text(query, max_results=n, timelimit=limit, backend=_BACKEND) if limit \
-                else _ddgs().text(query, max_results=n, backend=_BACKEND)
-        except TypeError:  # older ddgs without timelimit/backend kwargs
-            logger.warning("ddgs rejected timelimit/backend kwarg; retrying without it")
-            raw = _ddgs().text(query, max_results=n)
+        raw = _search(args["query"], int(args.get("limit", 5)),
+                      _time_limit(args.get("days")))
         return _ok(rank_results(raw))
     except Exception as e:
-        return _err(e)
+        # ddgs raises the same "No results found." whether an engine blocked us
+        # or the query genuinely matched nothing, and we can't tell them apart.
+        # Say so: a research pass that reads a bare error as "the web is silent
+        # on this" writes a report with a hole it never declares.
+        return _err(f"web search unavailable ({e}) — no engine answered. Treat "
+                    "this topic as un-researched and say so; it is not evidence "
+                    "of absence.")
 
 
 class _Text(HTMLParser):
