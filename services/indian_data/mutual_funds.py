@@ -13,6 +13,7 @@ spanning a weekend and would make the cache never hit.
 """
 import json
 import logging
+import threading
 from datetime import datetime, timedelta
 
 import requests
@@ -70,6 +71,33 @@ def _load_cache() -> dict:
 
 def _save_cache(cache: dict) -> None:
     _cache_path().write_text(json.dumps(cache), encoding="utf-8")
+
+
+_CACHE_LOCK = threading.Lock()
+
+
+def _save_entry(scheme_code: str, entry: dict) -> None:
+    """Merge one scheme's windows into the on-disk cache under the lock.
+
+    Merge, not replace, and re-read rather than trust the caller's snapshot:
+    the agent loop runs a research pass's tool calls concurrently, so two
+    fund_history calls race. Different schemes would clobber each other's
+    entries; the same scheme over different ranges (a pass asking for 1y and
+    3y) would drop whichever ranges landed first. This cache has no TTL, so a
+    dropped range never heals — _covered() would report a hit over the hole.
+
+    ponytail: process-local lock, so two `lex` processes can still clobber each
+    other. flock if that ever actually happens.
+    """
+    with _CACHE_LOCK:
+        cache = _load_cache()
+        prior = _entry(cache, scheme_code)
+        rows = {r["date"]: r for r in prior["rows"]}
+        rows.update({r["date"]: r for r in entry["rows"]})
+        cache[scheme_code] = {
+            "ranges": _merge_ranges(prior["ranges"] + entry["ranges"]),
+            "rows": sorted(rows.values(), key=lambda r: r["date"])}
+        _save_cache(cache)
 
 
 def _entry(cache: dict, scheme_code: str) -> dict:
@@ -139,9 +167,9 @@ def get_nav_history(scheme_code: str, from_date: str, to_date: str) -> list[dict
         # minutes of fetching, and if the caller times out or interrupts
         # mid-loop an end-of-loop save would throw away every window that
         # already landed and make the next attempt start from zero.
-        cache[scheme_code] = {"ranges": ranges,
-                              "rows": sorted(rows_by_date.values(), key=lambda r: r["date"])}
-        _save_cache(cache)
+        _save_entry(scheme_code, {
+            "ranges": ranges,
+            "rows": sorted(rows_by_date.values(), key=lambda r: r["date"])})
 
     out = _slice(rows_by_date.values(), from_date, to_date)
     if failed and not _covered(ranges, from_date, to_date):

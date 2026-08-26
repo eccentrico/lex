@@ -13,6 +13,7 @@ from typing import Any
 
 from services.indian_data.screener_service import get_financials
 from services.indian_data.analyst_estimates import get_analyst_estimates
+from services.indian_data import primitives
 from services.fundamental_cache_service import get_fundamental_cache
 
 logger = logging.getLogger(__name__)
@@ -38,6 +39,13 @@ def get_enriched_fundamentals(symbol: str, use_cache: bool = True) -> dict[str, 
         if cached:
             logger.debug(f"Enriched fundamentals cache hit for {symbol}")
             return cached
+        # Slow-moving accounting figures outlive the 1-day enriched entry by a
+        # month, so a stale enriched row does not mean a Screener fetch: reprice
+        # the cached primitives off a live quote instead. This is the path that
+        # takes peer_comparison from five Screener hits to zero.
+        repriced = _from_primitives(symbol)
+        if repriced:
+            return repriced
 
     financials = get_financials(symbol)
     if not financials:
@@ -50,6 +58,7 @@ def get_enriched_fundamentals(symbol: str, use_cache: bool = True) -> dict[str, 
         }
         return result
 
+    _remember_primitives(symbol, financials.get("metrics") or {})
     estimates = get_analyst_estimates(symbol)
 
     result = {
@@ -62,3 +71,44 @@ def get_enriched_fundamentals(symbol: str, use_cache: bool = True) -> dict[str, 
 
     cache.set(symbol, result, ttl_days=_ENRICHED_CACHE_TTL_DAYS)
     return result
+
+
+def _live_price(symbol: str):
+    """Live LTP from Kite — the one price source with no scraping limit."""
+    try:
+        from services.kite_data import KiteDataService
+        return KiteDataService().get_ltp(symbol)
+    except Exception as e:
+        logger.debug(f"live price unavailable for {symbol}: {e}")
+        return None
+
+
+def _from_primitives(symbol: str):
+    """Rebuild metrics from cached primitives + a live price, or None."""
+    prims = primitives.get(symbol)
+    if not prims:
+        return None
+    price = _live_price(symbol)
+    if not price:
+        # Without a live price the price-derived half is missing, and a partial
+        # metrics dict reads like a complete one. Fall through to a real fetch.
+        return None
+    metrics = primitives.ratios(prims, price)
+    logger.info(f"{symbol}: repriced cached primitives at {price} — no Screener call")
+    return {
+        "metrics": metrics,
+        "cash_flow": None,
+        "balance_sheet": None,
+        "analyst_estimates": None,
+        "source": f"{prims.get('source', 'cache')}+live-price",
+    }
+
+
+def _remember_primitives(symbol: str, metrics: dict) -> None:
+    """Cache the slow-moving half of a fresh Screener payload. Never raises."""
+    try:
+        prims = primitives.from_metrics(metrics, symbol)
+        if prims and not primitives.check(prims, symbol):
+            primitives.put(symbol, prims)
+    except Exception:
+        logger.exception(f"could not cache primitives for {symbol}")

@@ -64,7 +64,11 @@ class FundamentalCacheService:
     def clear(self, symbol: str = None) -> None:
         with self._lock, self._conn() as c:
             if symbol:
-                c.execute("DELETE FROM fundamental_cache WHERE symbol=?", (symbol,))
+                # also drop namespaced rows for the same symbol (e.g.
+                # "primitives:TCS"); a stale derived row outliving the row it
+                # was derived from is a wrong-number bug, not a cache miss.
+                c.execute("DELETE FROM fundamental_cache WHERE symbol=? OR symbol LIKE ?",
+                          (symbol, f"%:{symbol}"))
             else:
                 c.execute("DELETE FROM fundamental_cache")
 
