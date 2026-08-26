@@ -39,9 +39,10 @@ def run_research(scheme_code: str, brief: str = "", depth: str = "full",
         _note(progress, stage)
         passes[stage] = delegate.run_pass(
             _pass_brief(stage, scheme_code, brief, context, passes), f"fund_{stage}",
-            tools=delegate.RESEARCH_FUND_TOOL_NAMES)
+            tools=delegate.RESEARCH_FUND_TOOL_NAMES,
+            on_token=delegate.ticker(progress, stage))
     _note(progress, "synthesis")
-    sections = _synthesize(scheme_code, brief, context, passes)
+    sections = _synthesize(scheme_code, brief, context, passes, progress)
     return {
         "scheme_code": scheme_code,
         "brief": brief,
@@ -76,10 +77,11 @@ def _pass_brief(stage: str, scheme_code: str, brief: str, context: str,
 
 # Mirrors lex.research._SYNTHESIS_MAX_TOKENS — bounds worst-case completion
 # time for a call with no other feedback while it runs.
-_SYNTHESIS_MAX_TOKENS = 6000
+_SYNTHESIS_MAX_TOKENS = 16000
 
 
-def _synthesize(scheme_code: str, brief: str, context: str, passes: dict) -> dict:
+def _synthesize(scheme_code: str, brief: str, context: str, passes: dict,
+                progress=None) -> dict:
     from lex import agent, llm, prompt
     body = "\n\n".join(f"### {k.upper()} PASS\n{v}" for k, v in passes.items())
     user = f"Scheme code: {scheme_code} (AMFI)."
@@ -89,8 +91,10 @@ def _synthesize(scheme_code: str, brief: str, context: str, passes: dict) -> dic
         user += f"\n{context}"
     messages = [{"role": "system", "content": prompt.FUND_SYNTHESIS_PROMPT},
                 {"role": "user", "content": f"{user}\n\n{body}"}]
+    from lex import delegate
     text = agent.run(llm.make_client(), llm.default_model(), messages, {},
-                     max_tokens=_SYNTHESIS_MAX_TOKENS)
+                     max_tokens=_SYNTHESIS_MAX_TOKENS,
+                     on_token=delegate.ticker(progress, "synthesis"))
     return _parse_sections(text)
 
 
@@ -151,11 +155,11 @@ def run_and_save(scheme_code: str, brief: str = "", depth: str = "full",
     return report
 
 
-def handle_fund_research(args: dict) -> str:
+def handle_fund_research(args: dict, progress=None) -> str:
     from lex.tools.common import _ok, _err
     try:
         report = run_and_save(args["scheme_code"], brief=args.get("brief", ""),
-                              depth=args.get("depth", "full"))
+                              depth=args.get("depth", "full"), progress=progress)
         return _ok({k: v for k, v in report.items() if k != "passes"})
     except Exception as e:
         return _err(e)

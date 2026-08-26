@@ -56,6 +56,26 @@ _STAGES = {"facts": "gathering the record — filings, financials, ownership…"
            "bear": "attacking the thesis…",
            "synthesis": "weighing the passes…"}
 
+# Said once, up front. A pass takes minutes; without a number to expect, the
+# first two of them read as a hang. Ranges are measured, not aspirational.
+_ETA = {"full": "3 passes plus a synthesis — usually 8-12 min. "
+                "Add --quick to run 2.",
+        "brief": "2 passes plus a synthesis — usually 5-8 min."}
+
+
+def _stage_label(text: str) -> str:
+    """Render one progress ping.
+
+    run_research sends either a bare stage name or "<stage> · ~N words · MmSSs"
+    once a pass is streaming. Keep our prose for the stage and hang the live
+    detail off it. Plain text, no markup — this same string goes to Telegram.
+    """
+    stage, _, detail = text.partition(" · ")
+    label = _STAGES.get(stage)
+    if label is None:
+        return text
+    return f"{label}  {detail}" if detail else label
+
 
 @dataclass
 class State:
@@ -114,14 +134,16 @@ def _research(rest: list, notify=None):
     mode = "full" if "--full" in flags else "brief"
     try:
         with contextlib.ExitStack() as stack:
+            eta = _ETA[depth]
             if notify is None:  # nobody else is showing progress — spin in-terminal
+                console.print(f"[dim]{eta}[/dim]")
                 status = stack.enter_context(console.status(_STAGES["facts"]))
                 notify = status.update
             else:
-                notify(_STAGES["facts"])
+                notify(f"{_STAGES['facts']}\n{eta}")
             report = research.run_and_save(
                 symbol, depth=depth,
-                progress=lambda stage: notify(_STAGES.get(stage, stage)))
+                progress=lambda stage: notify(_stage_label(stage)))
     except Exception as e:
         logger.exception("/research failed for %s", symbol)
         # no rich markup: this string also goes out verbatim over Telegram.
@@ -161,7 +183,7 @@ def _reports(rest: list):
 
 
 def turn(client, model, state: State, line: str,
-         on_token=None, on_tool=None) -> str:
+         on_token=None, on_tool=None, on_progress=None) -> str:
     """One chat turn: system prompt + history -> agent.run -> persisted reply.
 
     Shared by the REPL and the Telegram driver. Re-raises whatever agent.run
@@ -174,7 +196,8 @@ def turn(client, model, state: State, line: str,
     state.messages.append({"role": "user", "content": line})
     try:
         text = agent.run(client, model, [system] + state.messages, TOOLS,
-                         on_token=on_token, on_tool=on_tool)
+                         on_token=on_token, on_tool=on_tool,
+                         on_progress=on_progress)
     except Exception:
         state.messages.pop()
         raise
@@ -225,8 +248,13 @@ def main(argv=None):
                     live.update(Markdown("".join(buf)))
                 def on_tool(name, buf=buf, live=live):
                     live.update(Markdown("".join(buf) + f"\n\n*running `{name}`…*"))
+                def on_progress(text, buf=buf, live=live):
+                    # a research tool call is minutes long — same Live, but the
+                    # pipeline gets to say where it is instead of "running".
+                    live.update(Markdown("".join(buf) + f"\n\n*{_stage_label(text)}*"))
                 turn(client, model, state, line,
-                     on_token=on_token, on_tool=on_tool)
+                     on_token=on_token, on_tool=on_tool,
+                     on_progress=on_progress)
         except Exception as e:
             logger.exception("agent.run failed for line: %r", line)
             console.print(f"[red]LLM error:[/] {e} — turn discarded, try again.")

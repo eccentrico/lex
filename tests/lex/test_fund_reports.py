@@ -117,7 +117,7 @@ def test_history_and_get_handlers(lex_home_tmp):
 
 @pytest.fixture
 def stub_passes(monkeypatch):
-    monkeypatch.setattr("lex.delegate.run_pass", lambda brief, pass_type="fund_facts", tools=None: "X")
+    monkeypatch.setattr("lex.delegate.run_pass", lambda brief, pass_type="fund_facts", tools=None, **kw: "X")
     monkeypatch.setattr("lex.llm.make_client", lambda: object())
     monkeypatch.setattr("lex.llm.default_model", lambda: "m")
 

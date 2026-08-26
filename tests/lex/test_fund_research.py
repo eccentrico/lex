@@ -21,7 +21,7 @@ def passes(monkeypatch):
     """Record every subagent pass; return canned text per pass type."""
     seen = []
 
-    def fake_pass(brief, pass_type="general", tools=None):
+    def fake_pass(brief, pass_type="general", tools=None, **kw):
         seen.append({"pass_type": pass_type, "brief": brief, "tools": tools})
         return f"{pass_type.upper()} OUTPUT"
 

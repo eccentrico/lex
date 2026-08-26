@@ -28,7 +28,9 @@ def run_research(symbol: str, brief: str = "", depth: str = "full",
     """Run the passes for `symbol` and return a structured report dict.
 
     `progress` is called with each stage name ("facts", ..., "synthesis") before
-    that stage starts, so a caller can show what's happening during a slow run.
+    that stage starts, and again every few seconds while that stage streams, as
+    "<stage> · ~N words · MmSSs" — a pass takes minutes, so the stage name alone
+    leaves a caller unable to tell a slow run from a hung one.
     `context` is prepended to every pass brief (Phase 2 uses it for the prior
     report's verdict when asking what changed).
     """
@@ -39,9 +41,10 @@ def run_research(symbol: str, brief: str = "", depth: str = "full",
     for stage in stages:
         _note(progress, stage)
         passes[stage] = delegate.run_pass(
-            _pass_brief(stage, symbol, brief, context, passes), stage)
+            _pass_brief(stage, symbol, brief, context, passes), stage,
+            on_token=delegate.ticker(progress, stage))
     _note(progress, "synthesis")
-    sections = _synthesize(symbol, brief, context, passes)
+    sections = _synthesize(symbol, brief, context, passes, progress)
     return {
         "symbol": symbol,
         "brief": brief,
@@ -74,13 +77,18 @@ def _pass_brief(stage: str, symbol: str, brief: str, context: str,
     return "\n\n".join(parts)
 
 
-# Bounds the synthesis completion. Real saved reports run ~800-1300 tokens
-# for this call (well under the passes it's condensing) — 6000 is a firm
-# ceiling with generous headroom, not a value truncation has to respect.
-_SYNTHESIS_MAX_TOKENS = 6000
+# Bounds the synthesis completion. The old 6000 counted only the answer, but
+# DeepSeek is a reasoning model and max_tokens covers reasoning too — measured
+# on the real TCS passes, twice at 6000: reasoning ran 20-22k chars and hit the
+# cap having emitted ZERO content, finish_reason="length". Twice at 12000: both
+# answered, using 8.8k and 9.8k completion tokens. 16000 clears the observed
+# worst case. agent.run now raises on an empty completion rather than letting
+# _parse_sections write "unknown" into every section of a saved report.
+_SYNTHESIS_MAX_TOKENS = 16000
 
 
-def _synthesize(symbol: str, brief: str, context: str, passes: dict) -> dict:
+def _synthesize(symbol: str, brief: str, context: str, passes: dict,
+                progress=None) -> dict:
     from lex import agent, llm, prompt
     body = "\n\n".join(f"### {k.upper()} PASS\n{v}" for k, v in passes.items())
     user = f"Symbol: {symbol} (NSE)."
@@ -92,8 +100,10 @@ def _synthesize(symbol: str, brief: str, context: str, passes: dict) -> dict:
                 {"role": "user", "content": f"{user}\n\n{body}"}]
     # no tools: everything this call needs is already in the passes above, and a
     # synthesis that goes fetching is a synthesis that skipped reading them.
+    from lex import delegate
     text = agent.run(llm.make_client(), llm.default_model(), messages, {},
-                     max_tokens=_SYNTHESIS_MAX_TOKENS)
+                     max_tokens=_SYNTHESIS_MAX_TOKENS,
+                     on_token=delegate.ticker(progress, "synthesis"))
     return _parse_sections(text)
 
 
@@ -161,11 +171,11 @@ def run_and_save(symbol: str, brief: str = "", depth: str = "full",
     return report
 
 
-def handle_deep_research(args: dict) -> str:
+def handle_deep_research(args: dict, progress=None) -> str:
     from lex.tools.common import _ok, _err
     try:
         report = run_and_save(args["symbol"], brief=args.get("brief", ""),
-                              depth=args.get("depth", "full"))
+                              depth=args.get("depth", "full"), progress=progress)
         # the pass transcripts are on disk; the model gets the distilled report
         return _ok({k: v for k, v in report.items() if k != "passes"})
     except Exception as e:

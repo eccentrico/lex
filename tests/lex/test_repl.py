@@ -158,8 +158,20 @@ def test_research_reports_progress_through_an_external_notify(lex_home_tmp,
     """The Telegram driver passes notify instead of getting a console spinner."""
     seen = []
     repl.handle_command("/research TCS", _state(lex_home_tmp), notify=seen.append)
-    assert seen[0] == repl._STAGES["facts"]
+    # first ping carries the runtime estimate: on Telegram there is no other
+    # place to say it, and two silent minutes read as a hang otherwise.
+    assert seen[0].startswith(repl._STAGES["facts"]) and "8-12 min" in seen[0]
     assert repl._STAGES["bear"] in seen and repl._STAGES["synthesis"] in seen
+
+
+def test_stage_label_keeps_the_prose_and_appends_live_detail():
+    """run_research pings a bare stage before it starts, then "<stage> · …"
+    every few seconds while it streams. Both have to render."""
+    assert repl._stage_label("bear") == repl._STAGES["bear"]
+    live = repl._stage_label("bear · ~1,800 words · 3m10s")
+    assert live.startswith(repl._STAGES["bear"]) and "~1,800 words" in live
+    assert "[" not in live  # plain text — this string also goes to Telegram
+    assert repl._stage_label("something else") == "something else"
 
 
 def test_turn_persists_both_messages_only_on_success(lex_home_tmp, monkeypatch):

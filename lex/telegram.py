@@ -133,7 +133,8 @@ def reply_to(client, model, state, text: str, notify) -> str:
         return _plain(command)
     notify("on it…")
     return repl.turn(client, model, state, text,
-                     on_tool=lambda name: notify(f"running {name}…"))
+                     on_tool=lambda name: notify(f"running {name}…"),
+                     on_progress=lambda ping: notify(repl._stage_label(ping)))
 
 
 def handle(token, update, allowed, states, client, model) -> None:

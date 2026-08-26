@@ -75,3 +75,32 @@ def test_run_pass_default_tool_set_is_unchanged(monkeypatch):
 
     delegate.run_pass("Research INFY", "bear")
     assert seen["tools"] == set(delegate.RESEARCH_TOOL_NAMES)
+
+
+def test_ticker_is_none_without_a_progress_callback():
+    """No display means no reason to stream — agent.run takes the plain path."""
+    assert delegate.ticker(None, "bear") is None
+
+
+def test_ticker_throttles_and_reports_words_and_elapsed(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(delegate.time, "monotonic", lambda: clock[0])
+    seen = []
+    on_token = delegate.ticker(seen.append, "bear")
+
+    on_token("x" * 5000)                       # t=0: first token always reports
+    clock[0] = delegate._TICK_SECONDS - 0.1
+    on_token("x" * 5000)                       # too soon — swallowed
+    assert len(seen) == 1
+    clock[0] = delegate._TICK_SECONDS + 130
+    on_token("x" * 5000)
+
+    assert seen[0] == "bear · ~1,000 words · 0m00s"
+    assert seen[-1] == "bear · ~3,000 words · 2m15s"
+
+
+def test_a_broken_progress_display_cannot_kill_a_pass(monkeypatch):
+    """Same rule as _note: the run matters, the spinner doesn't."""
+    monkeypatch.setattr(delegate.time, "monotonic", lambda: 0.0)
+    on_token = delegate.ticker(lambda _: (_ for _ in ()).throw(RuntimeError("tty gone")), "bear")
+    on_token("hello")  # must not raise

@@ -19,10 +19,10 @@ from lex.tools.web import (
     handle_web_search, handle_web_fetch)
 
 
-def _lazy_deep_research(args):
+def _lazy_deep_research(args, progress=None):
     """Lazy import: lex.research reaches back into this module for the tool dict."""
     from lex.research import handle_deep_research
-    return handle_deep_research(args)
+    return handle_deep_research(args, progress=progress)
 
 
 def _lazy_research_history(args):
@@ -35,10 +35,10 @@ def _lazy_research_get(args):
     return handle_research_get(args)
 
 
-def _lazy_fund_research(args):
+def _lazy_fund_research(args, progress=None):
     """Lazy import: lex.fund_research reaches back into this module's TOOLS dict."""
     from lex.fund_research import handle_fund_research
-    return handle_fund_research(args)
+    return handle_fund_research(args, progress=progress)
 
 
 def _lazy_fund_research_history(args):
@@ -179,6 +179,7 @@ TOOLS = {
             },
         },
         "handler": _lazy_fund_research,
+        "progress": True,
     },
     "fund_research_history": {
         "schema": {
@@ -455,6 +456,8 @@ TOOLS = {
             },
         },
         "handler": _lazy_deep_research,
+        # minutes per call: agent._call hands it the front end's progress channel
+        "progress": True,
     },
     "research_history": {
         "schema": {
