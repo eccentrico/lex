@@ -1,5 +1,6 @@
 """Fuzzy company-name → NSE trading-symbol lookup over Kite's instruments dump."""
 import difflib
+from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
 from lex.tools.common import _ok, _err
@@ -48,7 +49,13 @@ def handle_market_quote(args: dict, **kwargs) -> str:
     try:
         from services.kite_data import kite_data
         symbols = [s.upper() for s in args["symbols"]][:25]
-        return _ok(kite_data.get_quotes(symbols))
+        quotes = kite_data.get_quotes(symbols)
+        if not quotes:
+            # get_quotes swallows auth failures and returns {} — as a success
+            # that reads to the model as "no data", not "session expired"
+            return _err(f"no quotes returned for {', '.join(symbols)} "
+                        "(Kite access token missing/expired, or unknown symbols)")
+        return _ok(quotes)
     except Exception as e:
         return _err(e)
 
@@ -79,21 +86,23 @@ def _fetch_sector_indices() -> dict:
     return sector_indices.get_sector_indices()
 
 
+def _indices() -> dict:
+    from services.kite_data import kite_data
+    return kite_data.get_quotes(INDEX_SYMBOLS)
+
+
 def handle_market_overview(args: dict, **kwargs) -> str:
     data = {"indices": {}, "sector_indices": {}, "fii_dii": {}, "errors": []}
-    try:
-        from services.kite_data import kite_data
-        data["indices"] = kite_data.get_quotes(INDEX_SYMBOLS)
-    except Exception as e:
-        data["errors"].append(f"indices: {e}")
-    try:
-        data["sector_indices"] = _fetch_sector_indices()
-    except Exception as e:
-        data["errors"].append(f"sector_indices: {e}")
-    try:
-        data["fii_dii"] = _fetch_fii_dii()
-    except Exception as e:
-        data["errors"].append(f"fii_dii: {e}")
+    # three independent network fetches: concurrent, not back to back
+    fetchers = {"indices": _indices, "sector_indices": _fetch_sector_indices,
+                "fii_dii": _fetch_fii_dii}
+    with ThreadPoolExecutor(max_workers=len(fetchers)) as pool:
+        futures = {k: pool.submit(f) for k, f in fetchers.items()}
+    for k, fut in futures.items():
+        try:
+            data[k] = fut.result()
+        except Exception as e:
+            data["errors"].append(f"{k}: {e}")
     return _ok(data)
 
 

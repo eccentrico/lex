@@ -73,6 +73,28 @@ def get_enriched_fundamentals(symbol: str, use_cache: bool = True) -> dict[str, 
     return result
 
 
+def get_headline_metrics(symbol: str) -> dict[str, Any]:
+    """Like get_enriched_fundamentals, but only the headline metrics.
+
+    Cache first, then repriced primitives, then ONE Screener page (not the
+    11-request full fetch); the full path is the fallback. Deliberately does
+    not write the enriched cache — that entry would lack cash flow / balance
+    sheet and poison later full reads.
+    """
+    cached = get_fundamental_cache().get(symbol)
+    if cached:
+        return cached
+    repriced = _from_primitives(symbol)
+    if repriced:
+        return repriced
+    from services.indian_data.screener_service import get_headline_metrics as fetch
+    metrics = fetch(symbol)
+    if metrics:
+        _remember_primitives(symbol, metrics)
+        return {"metrics": metrics, "source": "screener"}
+    return get_enriched_fundamentals(symbol)
+
+
 def _live_price(symbol: str):
     """Live LTP from Kite — the one price source with no scraping limit."""
     try:

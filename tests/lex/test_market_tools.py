@@ -22,6 +22,12 @@ def test_market_quote_error_is_enveloped():
     assert out["success"] is False and "kite down" in out["error"]
 
 
+def test_market_quote_empty_is_an_error_not_success():
+    with patch("services.kite_data.kite_data.get_quotes", return_value={}):
+        out = json.loads(handle_market_quote({"symbols": ["TCS"]}))
+    assert out["success"] is False and "access token" in out["error"]
+
+
 def test_price_history_serializes_dataframe():
     df = pd.DataFrame({"date": ["2026-07-01"], "open": [1.0], "high": [2.0],
                        "low": [0.5], "close": [1.5], "volume": [100]})

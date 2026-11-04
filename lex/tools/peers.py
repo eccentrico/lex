@@ -22,7 +22,7 @@ _FIELDS = ("currentPrice", "marketCap", "trailingPE", "priceToBook",
 
 def _metrics(symbol: str) -> dict:
     from services.indian_data import fundamental_service
-    data = fundamental_service.get_enriched_fundamentals(symbol) or {}
+    data = fundamental_service.get_headline_metrics(symbol) or {}
     metrics = data.get("metrics") or {}
     row = {f: metrics.get(f) for f in _FIELDS if metrics.get(f) is not None}
     row["source"] = data.get("source")

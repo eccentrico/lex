@@ -30,8 +30,10 @@ MARKET_PULSE = """## Market Pulse (internal name — only on an explicit \
 1. market_overview() — NIFTY 50 / BANK / SENSEX, sector indices, FII/DII flows.
 2. Interpret: leading/lagging sectors; FII net sell >Rs 2,000 cr is significant \
 pressure; DII buying against FII selling = domestic absorption.
-3. Macro context via web_search based on what moved (NIFTY why up/down, RBI \
-policy, CPI, USDINR, crude, US overnight).
+3. Skip web_search by default — it costs an extra ~3s round trip. Use it only \
+if the user asks *why*, or NIFTY/BANK moved more than ~1% (query what moved: \
+RBI policy, CPI, USDINR, crude, US overnight). Otherwise name the driver from \
+the sector/flow data alone.
 4. If the user asks about *their* exposure, add portfolio_status.
 Lead with one sentence: direction + driver. Keep it under ~200 words unless \
 asked for depth.

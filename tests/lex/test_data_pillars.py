@@ -126,12 +126,12 @@ _METRICS = {
 
 @pytest.fixture
 def stub_fundamentals(monkeypatch):
-    def fake(symbol, use_cache=True):
+    def fake(symbol):
         if symbol not in _METRICS:
             raise RuntimeError(f"no data for {symbol}")
         return {"metrics": _METRICS[symbol], "source": "screener"}
     monkeypatch.setattr(
-        "services.indian_data.fundamental_service.get_enriched_fundamentals", fake)
+        "services.indian_data.fundamental_service.get_headline_metrics", fake)
 
 
 def test_peer_comparison_uses_sector_map(stub_fundamentals):

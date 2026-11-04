@@ -125,6 +125,46 @@ def _parse_fcf_from_cashflow(cashflow_data: dict) -> list[dict]:
     return result
 
 
+def _parse_ratios(html: str) -> dict:
+    """Headline ratios from the company summary (top of page).
+
+    These live in <ul class="company-ratios"> (or "top-ratios"), NOT in the
+    #ratios table which only has operational ratios like Debtor Days.
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    summary_ul = soup.find(class_="top-ratios") or soup.find(class_="company-ratios")
+    ratios = {}
+    for li in summary_ul.find_all("li") if summary_ul else []:
+        name_el = li.find(class_="name")
+        number_el = li.find(class_="number")
+        if name_el and number_el:
+            raw = number_el.get_text(strip=True).replace(",", "")
+            try:
+                ratios[name_el.get_text(strip=True)] = float(raw)
+            except ValueError:
+                pass
+    return ratios
+
+
+def get_headline_metrics(symbol: str) -> dict:
+    """Metrics from the one summary page: 1 request, not _fetch_from_screener's 11.
+
+    For callers that need only the headline ratios (peer comparison). {} on
+    any failure so the caller can fall back to the full path.
+    """
+    token = get_bse_token(symbol)
+    if not token:
+        return {}
+    try:
+        with _SCREENER_GATE:
+            resp = _request_with_429_retry(BASE_URL + f"company/{token}/consolidated/")
+        ratios = _parse_ratios(resp.text)
+    except Exception as e:
+        logger.warning(f"Screener headline fetch failed for {symbol}: {e}")
+        return {}
+    return _extract_metrics_from_screener({"ratios": ratios}, symbol) if ratios else {}
+
+
 def _fetch_from_screener(symbol: str) -> Optional[dict]:
     """Fetch financials from Screener.in. Returns None on failure."""
     token = get_bse_token(symbol)
@@ -168,29 +208,11 @@ def _fetch_from_screener(symbol: str) -> Optional[dict]:
         result["pnl"] = {"sales": pnl_sales, "net_profit": pnl_netprofit}
 
     # Key metrics from the company summary (top of page).
-    # These live in <ul class="company-ratios"> (or "top-ratios"), NOT in
-    # the #ratios table which only has operational ratios like Debtor Days.
     try:
-        path = f"company/{token}/consolidated/"
-        url = BASE_URL + path
-        resp = _request_with_429_retry(url)
-        soup = BeautifulSoup(resp.text, "html.parser")
-
-        summary_ul = soup.find(class_="top-ratios") or soup.find(class_="company-ratios")
-        if summary_ul:
-            ratios = {}
-            for li in summary_ul.find_all("li"):
-                name_el = li.find(class_="name")
-                number_el = li.find(class_="number")
-                if name_el and number_el:
-                    key = name_el.get_text(strip=True)
-                    raw = number_el.get_text(strip=True).replace(",", "")
-                    try:
-                        ratios[key] = float(raw)
-                    except ValueError:
-                        pass
-            if ratios:
-                result["ratios"] = ratios
+        resp = _request_with_429_retry(BASE_URL + f"company/{token}/consolidated/")
+        ratios = _parse_ratios(resp.text)
+        if ratios:
+            result["ratios"] = ratios
     except Exception as e:
         logger.warning(f"Could not parse ratios for {symbol}: {e}")
 
