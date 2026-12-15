@@ -1,0 +1,16 @@
+# Oneshot: headless Kite login (credentials + TOTP from ~/lex/.env), writes
+# ~/.lex/kite_tokens.json. The running bridge/Lex picks the new token up on its
+# next auth error (kite_data.authenticate adopts a newer token from that file),
+# so nothing needs restarting.
+[Unit]
+Description=Lex daily Kite login
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/lex
+# not `-m services.kite_auth`: its self-test prints the account profile into the journal
+ExecStart=%h/lex/.venv/bin/python -c "from services.kite_auth import get_or_renew_access_token as login; login()"
+NoNewPrivileges=yes
+PrivateTmp=yes

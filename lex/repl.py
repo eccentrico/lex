@@ -9,7 +9,7 @@ from rich.console import Console
 from rich.live import Live
 from rich.markdown import Markdown
 
-from lex import agent, llm, memory, prompt, sessions
+from lex import chat, llm, memory, sessions
 from lex.paths import lex_home
 
 console = Console()
@@ -169,9 +169,6 @@ def main(argv=None):
         if reply is not None:
             console.print(reply)
             continue
-        system = {"role": "system",
-                  "content": prompt.build_system_prompt(memory.read())}
-        state.messages.append({"role": "user", "content": line})
         buf = []
         try:
             with Live(Markdown("*thinking…*"), console=console,
@@ -181,20 +178,10 @@ def main(argv=None):
                     live.update(Markdown("".join(buf)))
                 def on_tool(name, buf=buf, live=live):
                     live.update(Markdown("".join(buf) + f"\n\n*running `{name}`…*"))
-                text = agent.run(client, model, [system] + state.messages, TOOLS,
-                                 on_token=on_token, on_tool=on_tool)
+                chat.take_turn(client, model, state, line, TOOLS,
+                               on_token=on_token, on_tool=on_tool)
         except Exception as e:
+            # take_turn has already rolled the unanswered user turn back
             logger.exception("agent.run failed for line: %r", line)
             console.print(f"[red]LLM error:[/] {e} — turn discarded, try again.")
-            state.messages.pop()
             continue
-        # ponytail: agent.run mutates its own [system] + state.messages copy, so
-        # tool-call/tool-result intermediates never touch state.messages or the
-        # JSONL — only user + final assistant turns persist. Keeps resumed
-        # sessions clean and small; persist intermediates later if debugging needs it.
-        # Both turns are written to the JSONL together, only after a successful
-        # reply — an LLM failure above must never leave a dangling user turn
-        # with no answer in a resumed session.
-        state.messages.append({"role": "assistant", "content": text})
-        sessions.append(state.session, state.messages[-2])
-        sessions.append(state.session, state.messages[-1])
