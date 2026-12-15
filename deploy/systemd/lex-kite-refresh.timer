@@ -1,0 +1,10 @@
+[Unit]
+Description=Lex daily Kite login, before the market opens
+
+[Timer]
+# Kite tokens do not survive the night; 08:00 IST is before the 09:15 open
+OnCalendar=*-*-* 08:00:00 Asia/Kolkata
+Persistent=true
+
+[Install]
+WantedBy=timers.target

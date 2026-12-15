@@ -64,6 +64,9 @@ lex/
   __main__.py      # python -m lex -> REPL entry point
   repl.py          # readline loop, rich markdown, /new /resume /memory /sessions
                    #   /research /reports /quit
+  chat.py          # take_turn(): one conversational turn + session persistence,
+                   #   shared by the REPL and the iMessage channel
+  imessage.py      # phone channel: JSON lines on stdin/stdout, restricted tool set
   agent.py         # messages -> LLM -> tool calls -> results -> repeat
   llm.py           # openai SDK client on OPENAI_BASE_URL
   prompt.py        # persona + market-pulse/research/analysis playbooks
@@ -84,6 +87,8 @@ lex/
     watchlist.py   # add/remove/status -- the reactive "what changed" mechanism
     web.py         # keyless web_search (DuckDuckGo) + fetch-as-text
     common.py      # shared JSON envelope (_ok/_err) for tool handlers
+bridge/            # TypeScript (Photon Spectrum) iMessage bridge -> spawns lex.imessage
+deploy/systemd/    # user units: lex-bridge.service, daily lex-kite-refresh.timer
 services/          # finance data layer -- Kite auth/data, NSE/BSE feeds, valuation
 tests/lex/         # the test suite
 ```
@@ -135,6 +140,36 @@ subagent's web research from reaching anything stateful. If you add a new
 read-only market tool, decide *consciously* whether research subagents
 should get it too — `RESEARCH_TOOL_NAMES` doesn't grow automatically with
 `TOOLS`.
+
+## iMessage channel
+
+Phone <-> Photon cloud <-> `bridge/` (Node, `spectrum-ts`, outbound connection
+only — no open ports) <-> `python -m lex.imessage` over JSON lines. The bridge
+owns the Photon connection and the **sender allowlist** (`ALLOWED_SENDERS` in
+`bridge/.env.local`; it refuses to start with none, ignores groups and
+non-text); Lex owns the conversation and persists one phone session across
+restarts (`~/.lex/imessage_session`).
+
+`PHONE_TOOL_NAMES` in `lex/imessage.py` is the phone's tool set: market data,
+research, read-only watchlist status. Portfolio, order book, thesis notes,
+memory writes and watchlist edits are terminal-only on purpose — a phone number
+is the only credential on this channel and `web_fetch` is in the set. Widen it
+consciously, like `RESEARCH_TOOL_NAMES`.
+
+Credentials: `bridge/.env` holds `PROJECT_ID`/`PROJECT_SECRET` (don't read or
+print it); the Lex `.env` is separate. Node lives in `~/.local/node` (pnpm too).
+
+```bash
+cp deploy/systemd/* ~/.config/systemd/user/ && systemctl --user daemon-reload
+systemctl --user enable --now lex-bridge.service lex-kite-refresh.timer
+journalctl --user -u lex-bridge -f           # bridge + Lex stderr
+cd bridge && pnpm test && pnpm typecheck     # FAKE_LEX=<script> enables the process tests
+```
+
+Kite tokens: the timer logs in at 08:00 IST; a running Lex adopts the new token
+from `~/.lex/kite_tokens.json` on its next auth error (`kite_data.authenticate`),
+so nothing restarts. A failed Kite fetch must surface as an error — portfolio
+uses `get_holdings(strict=True)` so it can never read as "no holdings".
 
 ## Notable gotchas
 

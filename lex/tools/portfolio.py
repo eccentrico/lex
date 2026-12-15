@@ -12,17 +12,26 @@ from lex.paths import lex_home
 from lex.tools.common import _ok, _err
 
 _lock = threading.Lock()
-_kite = None
-_kite_lock = threading.Lock()
+
+
+class _Kite:
+    """Raw Kite calls (margins, orders, GTTs) routed through kite_data's
+    re-authenticating wrapper, so they share its token and recover from an
+    expired one the same way quotes do — no separate login per process."""
+
+    def __getattr__(self, name):
+        from services.kite_data import kite_data
+
+        def call(*args, **kwargs):
+            if kite_data._kite is None:
+                raise RuntimeError("Kite is not configured (KITE_API_KEY missing)")
+            return kite_data._retry_with_auth(
+                getattr(kite_data._kite, name), *args, **kwargs)
+        return call
 
 
 def _get_kite():
-    global _kite
-    with _kite_lock:
-        if _kite is None:
-            from services.kite_auth import get_kite_instance
-            _kite = get_kite_instance()
-        return _kite
+    return _Kite()
 
 
 def _theses_path():
@@ -70,7 +79,7 @@ def handle_thesis_note(args: dict, **kwargs) -> str:
 def handle_portfolio_status(args: dict, **kwargs) -> str:
     try:
         from services.kite_data import kite_data
-        holdings = kite_data.get_holdings() or []
+        holdings = kite_data.get_holdings(strict=True) or []
         out, total_holdings = [], 0.0
         for h in holdings:
             qty = int(h.get("quantity", 0))

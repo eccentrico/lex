@@ -1,5 +1,12 @@
 """System prompt: Lex persona + playbooks (formerly skills/) + memory."""
-from datetime import date
+from datetime import datetime, timedelta, timezone
+
+_IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def today_line() -> str:
+    """Today in IST — not the server's clock, which is not necessarily in India."""
+    return f"Today is {datetime.now(_IST).date().isoformat()} (IST)."
 
 PERSONA = """You are Lex, a conversational research analyst for the Indian \
 financial market. You are reactive only: you answer when asked, never schedule, \
@@ -236,13 +243,29 @@ _PASS_PROMPTS = {
 
 
 def subagent_prompt(pass_type: str) -> str:
-    """System prompt for one research pipeline pass, plus the shared rules."""
-    return _PASS_PROMPTS[pass_type] + "\n\n" + EVIDENCE_RULES
+    """System prompt for one research pipeline pass, plus the shared rules.
+
+    The date is in here because every pass picks its own price-history ranges
+    and judges how stale a filing or a news item is."""
+    return _PASS_PROMPTS[pass_type] + "\n\n" + EVIDENCE_RULES + "\n\n" + today_line()
 
 
-def build_system_prompt(memory_text: str) -> str:
+IMESSAGE_CHANNEL = """## Channel: iMessage on a phone
+Keep replies short — a few brief paragraphs, roughly 150 words unless the user \
+asks for depth. No tables, headings or code blocks; plain sentences and simple \
+"-" bullets only. Portfolio, order-book, memory and watchlist-edit tools are NOT \
+available on this channel: if asked, say so and point to the terminal. After a \
+deep_research call give the verdict, the top three risks and what would change \
+your mind, and mention that "/research SYMBOL" sends the full brief."""
+
+_CHANNELS = {"imessage": IMESSAGE_CHANNEL}
+
+
+def build_system_prompt(memory_text: str, channel: str = "") -> str:
     parts = [PERSONA, MARKET_PULSE, RESEARCH, MUTUAL_FUNDS, ANALYSIS, GROWW,
-             f"Today is {date.today().isoformat()} (IST)."]
+             today_line()]
+    if channel in _CHANNELS:
+        parts.append(_CHANNELS[channel])
     if memory_text.strip():
         parts.append("## What you remember about the user\n" + memory_text)
     return "\n\n".join(parts)

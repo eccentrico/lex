@@ -66,7 +66,8 @@ def handle_price_history(args: dict, **kwargs) -> str:
         return _err(e)
 
 
-INDEX_SYMBOLS = ["NIFTY 50", "NIFTY BANK", "SENSEX"]
+# SENSEX trades on BSE; a bare symbol would be looked up on NSE and silently missed
+INDEX_SYMBOLS = ["NIFTY 50", "NIFTY BANK", "BSE:SENSEX"]
 
 
 def _fetch_fii_dii() -> dict:

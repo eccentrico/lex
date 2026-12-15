@@ -89,6 +89,13 @@ def _token_file() -> str:
     )
 
 
+def _qkey(symbol: str) -> str:
+    """Kite quote key: exchange-qualified symbols (BSE:SENSEX) pass through,
+    bare ones are NSE."""
+    s = symbol.strip()
+    return s if ":" in s else f"NSE:{s}"
+
+
 class KiteDataService:
     """
     Singleton service for fetching market data from Kite Connect API.
@@ -155,7 +162,7 @@ class KiteDataService:
         """
         if os.path.exists(self._token_file):
             try:
-                with open(self._token_file, "r") as f:
+                with open(self._token_file, "r", encoding="utf-8") as f:
                     tokens = json.load(f)
                     access_token = tokens.get("access_token")
 
@@ -206,21 +213,28 @@ class KiteDataService:
             RuntimeError: If authentication fails
             ImportError: If auth module is not available
         """
-        try:
-            # Import auth module (optional dependency)
-            from auth.kite_auth import get_or_renew_access_token
-        except ImportError:
-            raise ImportError(
-                "auth.kite_auth module not found. "
-                "Install dependencies or use set_access_token() manually."
-            )
-        
-        try:
-            access_token = get_or_renew_access_token()
-            self.set_access_token(access_token)
-            return access_token
-        except Exception as e:
-            raise RuntimeError(f"Authentication failed: {e}")
+        with self._auth_lock:
+            # A scheduled refresh (or another process) may already have saved
+            # today's token: adopt it instead of doing a second full login.
+            previous = self._access_token
+            self._try_load_access_token()
+            if self._access_token and self._access_token != previous:
+                logger.info("Adopted a newer access token from the saved tokens file")
+                return self._access_token
+
+            try:
+                from services.kite_auth import get_or_renew_access_token
+            except ImportError as e:
+                raise ImportError(
+                    f"services.kite_auth could not be imported ({e}). "
+                    "Install dependencies or use set_access_token() manually."
+                )
+            try:
+                access_token = get_or_renew_access_token()
+                self.set_access_token(access_token)
+                return access_token
+            except Exception as e:
+                raise RuntimeError(f"Authentication failed: {e}")
     
     def set_access_token(self, access_token: str) -> None:
         """
@@ -581,10 +595,7 @@ class KiteDataService:
         def _fetch_quotes():
             """Inner function to fetch quotes."""
             # Format symbols with NSE: prefix
-            formatted_symbols = [
-                f"NSE:{s.replace('NSE:', '').strip()}" 
-                for s in symbols
-            ]
+            formatted_symbols = [_qkey(s) for s in symbols]
             
             # Batch fetch quotes
             quotes_data = self._kite.quote(formatted_symbols)
@@ -592,8 +603,7 @@ class KiteDataService:
             # Parse and structure the response
             result = {}
             for symbol in symbols:
-                clean_symbol = symbol.replace("NSE:", "").strip()
-                quote_key = f"NSE:{clean_symbol}"
+                quote_key = _qkey(symbol)
                 
                 if quote_key in quotes_data:
                     quote = quotes_data[quote_key]
@@ -736,10 +746,15 @@ class KiteDataService:
             logger.error(f"Error fetching historical data for {symbol}: {e}")
             return pd.DataFrame()
     
-    def get_holdings(self) -> List[Dict[str, Any]]:
+    def get_holdings(self, strict: bool = False) -> List[Dict[str, Any]]:
         """
         Get current portfolio holdings.
         
+        Args:
+            strict: when True, an authentication or API failure raises instead of
+                returning [] — a portfolio view must never show a failed fetch
+                as "no holdings".
+
         Returns:
             List of dictionaries with holding information:
             - tradingsymbol: str
@@ -762,6 +777,8 @@ class KiteDataService:
                 self.authenticate()
             except Exception as e:
                 logger.error(f"Authentication failed: {e}")
+                if strict:
+                    raise
                 return []
         
         def _fetch_holdings():
@@ -795,6 +812,8 @@ class KiteDataService:
             return self._retry_with_auth(_fetch_holdings)
         except Exception as e:
             logger.error(f"Error fetching holdings: {e}")
+            if strict:
+                raise
             return []
 
 

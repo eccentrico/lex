@@ -206,14 +206,14 @@ class NSEMarketCalendar:
                 return None
             if time.time() - os.path.getmtime(self._HOLIDAY_CACHE_PATH) > self._HOLIDAY_CACHE_TTL:
                 return None
-            with open(self._HOLIDAY_CACHE_PATH) as f:
+            with open(self._HOLIDAY_CACHE_PATH, encoding="utf-8") as f:
                 return set(json.load(f))
         except Exception:
             return None
 
     def _save_cache(self, holidays: Set[str]) -> None:
         try:
-            with open(self._HOLIDAY_CACHE_PATH, "w") as f:
+            with open(self._HOLIDAY_CACHE_PATH, "w", encoding="utf-8") as f:
                 json.dump(sorted(holidays), f)
         except Exception as e:
             logger.debug(f"Could not save holiday cache: {e}")

@@ -1,0 +1,20 @@
+# User service: the iMessage bridge (bridge/), which starts Lex (python -m lex.imessage)
+# as a child process on the first message. Install: see CLAUDE.md "iMessage channel".
+[Unit]
+Description=Lex iMessage bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/lex/bridge
+Environment=PATH=%h/.local/node/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/node/bin/pnpm start
+Restart=always
+RestartSec=5
+# the bridge only ever connects outward and reads/writes under ~
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target
