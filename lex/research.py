@@ -83,7 +83,7 @@ _SYNTHESIS_MAX_TOKENS = 6000
 def _synthesize(symbol: str, brief: str, context: str, passes: dict) -> dict:
     from lex import agent, llm, prompt
     body = "\n\n".join(f"### {k.upper()} PASS\n{v}" for k, v in passes.items())
-    user = f"Symbol: {symbol} (NSE)."
+    user = f"Symbol: {symbol} (NSE). {prompt.today_line()}"
     if brief:
         user += f"\nThe user specifically wants: {brief}"
     if context:

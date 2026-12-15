@@ -28,3 +28,11 @@ def test_build_system_prompt_includes_groww_guidance():
 def test_persona_distinguishes_kite_and_groww_auth_errors():
     assert "kite_auth" in prompt.PERSONA
     assert "Groww" in prompt.PERSONA
+
+
+def test_every_pass_prompt_carries_today_in_ist():
+    today = prompt.today_line()
+    assert today.startswith("Today is 20") and "(IST)" in today
+    for pass_type in ("facts", "narrative", "bear", "fund_facts", "fund_narrative", "fund_bear"):
+        assert today in prompt.subagent_prompt(pass_type)
+    assert today in prompt.build_system_prompt("")
