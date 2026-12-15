@@ -155,7 +155,7 @@ class KiteDataService:
         """
         if os.path.exists(self._token_file):
             try:
-                with open(self._token_file, "r") as f:
+                with open(self._token_file, "r", encoding="utf-8") as f:
                     tokens = json.load(f)
                     access_token = tokens.get("access_token")
 

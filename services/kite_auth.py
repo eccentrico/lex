@@ -177,7 +177,7 @@ def _do_full_login() -> str:
 
     IST = timezone(timedelta(hours=5, minutes=30))
     token_path = _token_file()
-    with open(token_path, "w") as f:
+    with open(token_path, "w", encoding="utf-8") as f:
         json.dump(
             {
                 "access_token": data["access_token"],
@@ -247,7 +247,7 @@ def invalidate_session() -> None:
     token_path = _token_file()
     if os.path.exists(token_path):
         try:
-            with open(token_path, "r") as f:
+            with open(token_path, "r", encoding="utf-8") as f:
                 tokens = json.load(f)
             access_token = tokens.get("access_token")
             if access_token:
