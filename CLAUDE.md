@@ -154,6 +154,12 @@ owns the Photon connection and the **sender allowlist** (`ALLOWED_SENDERS` in
 non-text); Lex owns the conversation and persists one phone session across
 restarts (`~/.lex/imessage_session`).
 
+There are no slash commands on the phone: every message is plain text to the
+model (the terminal REPL keeps its own). Two tools exist only on this channel
+and act on per-turn state: `react` (a tapback on the user's message, applied by
+the bridge) and `new_conversation` (the old `/new`; the session switches after
+the reply). Saved reports come from `research_history`/`research_get`.
+
 `PHONE_TOOL_NAMES` in `lex/imessage.py` is the phone's tool set: market data,
 research, read-only watchlist status. Portfolio, order book, thesis notes,
 memory writes and watchlist edits are terminal-only on purpose — a phone number

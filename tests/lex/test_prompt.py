@@ -36,3 +36,10 @@ def test_every_pass_prompt_carries_today_in_ist():
     for pass_type in ("facts", "narrative", "bear", "fund_facts", "fund_narrative", "fund_bear"):
         assert today in prompt.subagent_prompt(pass_type)
     assert today in prompt.build_system_prompt("")
+
+
+def test_phone_prompt_has_no_slash_commands_and_does_not_auto_run_research():
+    text = prompt.build_system_prompt("", channel="imessage")
+    assert "no slash commands" in text and "new_conversation" in text
+    assert "only when they ask for research" in text
+    assert '"/research SYMBOL" sends' not in text
