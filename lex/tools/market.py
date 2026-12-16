@@ -121,10 +121,8 @@ def _fetch_bse_announcements(symbol: str, days_back: int) -> list:
 
 def _fetch_earnings(symbol) -> list:
     from services.indian_data import earnings_calendar
-    rows = earnings_calendar.get_earnings_calendar()
-    if symbol:
-        rows = [r for r in rows if str(r.get("symbol", "")).upper() == symbol]
-    return rows
+    rows = earnings_calendar.get_earnings_calendar(symbol=symbol or None)
+    return [{**r, "date": r["date_str"]} for r in rows]
 
 
 def _fetch_corporate_actions(symbol: str, days_back: int) -> list:

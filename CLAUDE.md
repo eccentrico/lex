@@ -182,6 +182,10 @@ uses `get_holdings(strict=True)` so it can never read as "no holdings".
   no index resolves through the instruments dump. An empty list means the
   endpoint was unavailable — `technicals` reports that as "unknown" rather
   than treating it as a flat index.
+- The earnings calendar is NSE board-meeting intimations that mention financial
+  results (`services/indian_data/earnings_calendar.py`): dates only, no EPS
+  estimates/actuals, so only the pre-earnings flag can fire. FMP's plan here
+  excludes Indian symbols (HTTP 402), so analyst estimates stay empty.
 - Research subagents are tool-restricted by `RESEARCH_TOOL_NAMES` in
   `lex/delegate.py` — extend that set consciously, not automatically.
 - No trade execution path — Lex is a research tool, not a broker client.
