@@ -4,10 +4,15 @@ The bridge (bridge/src, TypeScript) owns the Photon connection and the sender
 allowlist; this process owns the conversation. Protocol, one JSON object per line:
 
     bridge -> lex   {"id": "<message id>", "text": "<what the user typed>"}
-    lex -> bridge   {"id": "<same id>",   "text": "<reply>", "react": "<tapback>"}
+    lex -> bridge   {"id": "<same id>",   "text": "<reply>", "react": "<tapback>",
+                     "images": ["<file name>", ...]}
 
 `react` is optional: one of REACTIONS, chosen by the model through the `react`
 tool, applied by the bridge to the user's message.
+
+`images` is optional: bare PNG file names inside lex.charts.charts_dir(), made by
+the `chart` tool. The bridge sends them after the text, only from that directory
+(names, never paths), and deletes each once sent.
 
 Messages are answered one at a time, in order. stdout carries the protocol and
 nothing else — anything that prints stray text is pointed at stderr.
@@ -29,7 +34,7 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from lex import chat, llm, sessions
+from lex import charts, chat, llm, sessions
 from lex.paths import lex_home
 from lex.tools.common import _err, _ok
 
@@ -53,12 +58,16 @@ REACTIONS = ("love", "like", "dislike", "laugh", "emphasize", "question")
 # bounds what a never-ending text thread feeds back into every request.
 MAX_HISTORY = 40
 
+# Images per reply: enough for "show me X vs Y", not a flood of bubbles.
+MAX_IMAGES = 3
+
 @dataclass
 class State:
     session: Path
     messages: list = field(default_factory=list)
     reaction: str | None = None   # tapback chosen this turn, sent with the reply
     reset: bool = False           # new_conversation was called: start fresh after this turn
+    images: list = field(default_factory=list)   # chart files made this turn, sent after the text
 
 
 def reaction_tool(state: State) -> dict:
@@ -103,9 +112,45 @@ def conversation_tool(state: State) -> dict:
         "handler": handler}}
 
 
+def chart_tool(state: State) -> dict:
+    """The phone-only `chart` tool: renders an image the bridge sends with the reply."""
+    def handler(args: dict, **kwargs) -> str:
+        kind = str(args.get("kind", "")).strip().lower()
+        if kind != "price":
+            return _err("kind must be: price")
+        if len(state.images) >= MAX_IMAGES:
+            return _err(f"at most {MAX_IMAGES} charts per reply")
+        try:
+            made = charts.render_price(args.get("symbol", ""), args.get("days", 365))
+        except charts.ChartError as e:
+            return _err(str(e))
+        except Exception as e:
+            logger.exception("chart render failed")
+            return _err(f"could not draw the chart: {e}")
+        state.images.append(made["file"])
+        return _ok({**made["summary"], "queued": True,
+                    "note": "the image is sent after your text; you cannot see it, so state "
+                            "the key number in words"})
+    return {"chart": {
+        "schema": {
+            "name": "chart",
+            "description": ("Draw a chart image from live data and send it after your reply. "
+                            "kind=price: closing price with 50/200-day averages over the last "
+                            "`days` (30-1825, default 365). The numbers come back so you can "
+                            "describe them; always include the key figure in your text."),
+            "parameters": {"type": "object", "properties": {
+                "kind": {"type": "string", "enum": ["price"]},
+                "symbol": {"type": "string", "description": "NSE symbol, e.g. ITC"},
+                "days": {"type": "integer", "minimum": charts.MAX_POINTS_DAYS[0],
+                         "maximum": charts.MAX_POINTS_DAYS[1]}},
+                "required": ["kind", "symbol"]},
+        },
+        "handler": handler}}
+
+
 def phone_only_tools(state: State) -> dict:
     """Tools that exist only on this channel and act on its per-turn state."""
-    return {**reaction_tool(state), **conversation_tool(state)}
+    return {**reaction_tool(state), **conversation_tool(state), **chart_tool(state)}
 
 
 def plain(text: str) -> str:
@@ -151,7 +196,7 @@ def _fresh() -> State:
 def handle(client, model, state: State, tools: dict, text: str) -> str:
     """One inbound message -> one reply string. Never raises."""
     text = (text or "").strip()
-    state.reaction, state.reset = None, False
+    state.reaction, state.reset, state.images = None, False, []
     if not text:
         return ""
     try:
@@ -164,7 +209,7 @@ def handle(client, model, state: State, tools: dict, text: str) -> str:
         return reply
     except Exception:
         logger.exception("imessage turn failed")
-        state.reaction, state.reset = None, False
+        state.reaction, state.reset, state.images = None, False, []
         return "Something went wrong on my side — try again in a moment."
 
 
@@ -184,6 +229,8 @@ def serve(client, model, state: State, tools: dict, inp, out) -> None:
         payload = {"id": mid, "text": reply}
         if state.reaction:
             payload["react"] = state.reaction
+        if state.images:
+            payload["images"] = list(state.images)
         out.write(json.dumps(payload) + "\n")
         out.flush()
 

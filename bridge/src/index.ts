@@ -1,8 +1,17 @@
-import { resolve } from "node:path";
-import { Spectrum, typing } from "spectrum-ts";
+import { lstat, unlink } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+import { Spectrum, attachment, typing } from "spectrum-ts";
 import { imessage } from "@spectrum-ts/imessage";
-import { mask, normalizeSender, parseAllowlist, splitText, tapbackEmoji } from "./format.ts";
-import { LexProcess } from "./lex.ts";
+import {
+  chartPath,
+  mask,
+  normalizeSender,
+  parseAllowlist,
+  splitText,
+  tapbackEmoji,
+} from "./format.ts";
+import { LexProcess, type LexReply } from "./lex.ts";
 
 // Fail closed: with no allowlist anyone registered on the Photon project could
 // talk to an agent that has market-data and web tools behind it.
@@ -18,6 +27,10 @@ const lex = new LexProcess(
   ["-m", "lex.imessage"],
   repoRoot,
 );
+
+// Where lex/charts.py writes chart images (LEX_HOME, as Lex resolves it).
+const chartsDir = join(process.env.LEX_HOME ?? join(homedir(), ".lex"), "charts");
+const MAX_CHART_BYTES = 10 * 1024 * 1024;
 
 const app = await Spectrum({
   projectId: process.env.PROJECT_ID!,
@@ -36,17 +49,44 @@ function firstTime(id: string): boolean {
   return true;
 }
 
+/**
+ * Send one chart image, best effort: the text has already gone, and a failed
+ * image must never turn into a failed reply. Only regular files inside the
+ * charts directory are sent, and each is deleted afterwards.
+ */
+async function sendChart(space: any, name: string) {
+  const path = chartPath(chartsDir, name);
+  if (!path) {
+    console.warn("[bridge] refused chart with an unexpected name");
+    return;
+  }
+  try {
+    const info = await lstat(path);
+    if (!info.isFile() || info.size === 0 || info.size > MAX_CHART_BYTES) {
+      throw new Error(`not a sendable file (${info.size} bytes)`);
+    }
+    await space.send(attachment(path, { mimeType: "image/png", name: "chart.png" }));
+  } catch (err) {
+    console.warn(`[bridge] chart ${name} not sent:`, (err as Error).message);
+  } finally {
+    await unlink(path).catch(() => {});
+  }
+}
+
 async function handle(space: any, message: any) {
   const text: string = message.content.text;
   const nudge = () => space.send(typing()).catch(() => {});
   void nudge();
   const ticker = setInterval(nudge, TYPING_EVERY_MS);
-  let reply: { text: string; react?: string };
+  let reply: LexReply;
   try {
     reply = await lex.ask(message.id, text);
   } catch (err) {
     console.error(`[bridge] lex failed for ${message.id}:`, (err as Error).message);
-    reply = { text: "I couldn't reach my research engine just now. Please try again in a minute." };
+    reply = {
+      text: "I couldn't reach my research engine just now. Please try again in a minute.",
+      images: [],
+    };
   } finally {
     clearInterval(ticker);
   }
@@ -58,6 +98,7 @@ async function handle(space: any, message: any) {
     );
   }
   for (const part of splitText(reply.text)) await space.send(part);
+  for (const name of reply.images) await sendChart(space, name);
 }
 
 console.log(`[bridge] up — ${allowed.size} allowed sender(s)`);

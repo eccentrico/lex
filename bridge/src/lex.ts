@@ -1,8 +1,13 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
 
-/** What Lex answers: the text, and optionally a tapback name for the user's message. */
-export type LexReply = { text: string; react?: string };
+import { imageNames } from "./format.ts";
+
+/**
+ * What Lex answers: the text, optionally a tapback name for the user's message,
+ * and optionally chart file names (bare names inside Lex's charts directory).
+ */
+export type LexReply = { text: string; react?: string; images: string[] };
 
 type Waiter = {
   child: ChildProcessWithoutNullStreams;
@@ -35,7 +40,7 @@ export class LexProcess {
     this.child = child;
 
     createInterface({ input: child.stdout }).on("line", (line) => {
-      let msg: { id?: string; text?: string; react?: string };
+      let msg: { id?: string; text?: string; react?: string; images?: unknown };
       try {
         msg = JSON.parse(line);
       } catch {
@@ -45,7 +50,7 @@ export class LexProcess {
       if (!w || !msg.id) return;
       clearTimeout(w.timer);
       this.waiting.delete(msg.id);
-      w.resolve({ text: msg.text ?? "", react: msg.react });
+      w.resolve({ text: msg.text ?? "", react: msg.react, images: imageNames(msg.images) });
     });
 
     // Lex logs to its own file; anything on stderr is a startup error or crash.

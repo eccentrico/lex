@@ -1,3 +1,5 @@
+import { join } from "node:path";
+
 /**
  * Split a reply into message-sized parts. Photon documents no maximum length,
  * so stay conservative and break on paragraph, then line, then sentence, then
@@ -56,4 +58,24 @@ const TAPBACKS: Record<string, string> = {
 /** The emoji for a tapback name, or undefined for anything unrecognised. */
 export function tapbackEmoji(kind: unknown): string | undefined {
   return typeof kind === "string" && Object.hasOwn(TAPBACKS, kind) ? TAPBACKS[kind] : undefined;
+}
+
+/** Most chart images sent for one reply (lex/imessage.py MAX_IMAGES). */
+export const MAX_IMAGES = 3;
+
+/** File names lex/charts.py makes: SYMBOL-<10 hex>.png. Anything else is refused. */
+const CHART_NAME = /^[A-Za-z0-9_]+-[0-9a-f]{10}\.png$/;
+
+/**
+ * Where Lex says a chart is, resolved inside `dir` — or undefined. Lex sends bare
+ * names, never paths, so a name that doesn't match can't point anywhere else.
+ */
+export function chartPath(dir: string, name: unknown): string | undefined {
+  return typeof name === "string" && CHART_NAME.test(name) ? join(dir, name) : undefined;
+}
+
+/** The image list from a protocol line: strings only, capped. */
+export function imageNames(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((n): n is string => typeof n === "string").slice(0, MAX_IMAGES);
 }
