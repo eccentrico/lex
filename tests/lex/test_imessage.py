@@ -2,6 +2,8 @@ import io
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from lex import imessage, sessions
 from lex.tools import TOOLS
 
@@ -341,6 +343,7 @@ def test_chart_schema_tells_the_model_to_use_the_catalog_and_never_calculate():
 
 
 def test_catalog_tool_finds_indicators_by_name_alias_or_idea():
+    pytest.importorskip("talib")
     handler = imessage.catalog_tool()["chart_catalog"]["handler"]
     boll = json.loads(handler({"query": "bollinger"}))["data"]["matches"][0]
     assert boll["name"] == "BBANDS" and boll["drawn"] == "on the price" and "timeperiod" in boll["parameters"]
