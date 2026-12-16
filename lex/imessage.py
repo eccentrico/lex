@@ -34,7 +34,7 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from lex import charts, chat, llm, sessions
+from lex import chart_data, charts, chat, llm, sessions
 from lex.paths import lex_home
 from lex.tools.common import _err, _ok
 
@@ -116,12 +116,15 @@ def chart_tool(state: State) -> dict:
     """The phone-only `chart` tool: renders an image the bridge sends with the reply."""
     def handler(args: dict, **kwargs) -> str:
         kind = str(args.get("kind", "")).strip().lower()
-        if kind != "price":
-            return _err("kind must be: price")
+        if kind not in ("price", "line", "bar"):
+            return _err("kind must be one of: price, line, bar")
         if len(state.images) >= MAX_IMAGES:
             return _err(f"at most {MAX_IMAGES} charts per reply")
         try:
-            made = charts.render_price(args.get("symbol", ""), args.get("days", 365))
+            if kind == "price":
+                made = charts.render_price(args.get("symbol", ""), args.get("days", 365))
+            else:
+                made = charts.render_spec(args)
         except charts.ChartError as e:
             return _err(str(e))
         except Exception as e:
@@ -129,21 +132,45 @@ def chart_tool(state: State) -> dict:
             return _err(f"could not draw the chart: {e}")
         state.images.append(made["file"])
         return _ok({**made["summary"], "queued": True,
-                    "note": "the image is sent after your text; you cannot see it, so state "
-                            "the key number in words"})
+                    "note": "; ".join(filter(None, [made["summary"].get("note"),
+                            "the image is sent after your text; you cannot see it, so state the "
+                            "key figures in words"]))})
     return {"chart": {
         "schema": {
             "name": "chart",
-            "description": ("Draw a chart image from live data and send it after your reply. "
-                            "kind=price: closing price with 50/200-day averages over the last "
-                            "`days` (30-1825, default 365). The numbers come back so you can "
-                            "describe them; always include the key figure in your text."),
+            "description": (
+                "Draw a chart image from live data and send it after your reply. You choose the "
+                "kind and what it shows; the tool fetches every number itself (never supply data) "
+                "and returns the key figures, which you must state in words. One unit per chart.\n"
+                "kind=price: one stock or index, closing price with 50/200-day averages "
+                "(symbol, days 30-1825, default 365).\n"
+                "kind=line: 2-4 series on one chart. Price series (source=price, e.g. ITC vs "
+                "RELIANCE vs NIFTY 50) are rebased to 100 so they compare as returns; or "
+                "reported-figure series over time.\n"
+                "kind=bar: reported figures by period, grouped when there are several series "
+                "(source=fundamental). Metrics: revenue, operating_profit, net_profit, "
+                "pre_tax_profit (₹ crore); operating_margin, tax_rate (%); eps (₹). annual (default "
+                "6 years) or quarterly (default 8). Banks report revenue and operating profit too. "
+                "Figures are consolidated, from Screener; mixing units or mixing prices with "
+                "reported figures is refused."),
             "parameters": {"type": "object", "properties": {
-                "kind": {"type": "string", "enum": ["price"]},
-                "symbol": {"type": "string", "description": "NSE symbol, e.g. ITC"},
+                "kind": {"type": "string", "enum": ["price", "line", "bar"]},
+                "symbol": {"type": "string", "description": "kind=price only: NSE symbol, e.g. ITC"},
                 "days": {"type": "integer", "minimum": charts.MAX_POINTS_DAYS[0],
-                         "maximum": charts.MAX_POINTS_DAYS[1]}},
-                "required": ["kind", "symbol"]},
+                         "maximum": charts.MAX_POINTS_DAYS[1],
+                         "description": "window for price charts and price series"},
+                "series": {"type": "array", "minItems": 1, "maxItems": 4,
+                           "description": "kind=line or bar: what to plot",
+                           "items": {"type": "object", "properties": {
+                               "source": {"type": "string", "enum": ["price", "fundamental"]},
+                               "symbol": {"type": "string",
+                                          "description": "NSE symbol or index, e.g. ITC, NIFTY 50"},
+                               "metric": {"type": "string", "enum": list(chart_data.METRICS),
+                                          "description": "source=fundamental only"},
+                               "frequency": {"type": "string", "enum": ["annual", "quarterly"]},
+                               "periods": {"type": "integer", "minimum": 2, "maximum": 12}},
+                               "required": ["source", "symbol"]}}},
+                "required": ["kind"]},
         },
         "handler": handler}}
 

@@ -176,7 +176,7 @@ def _fake_kite(df, limit=2000):
         calls.append((lo, hi))
         if (date.fromisoformat(hi) - date.fromisoformat(lo)).days + 1 > limit:
             return pd.DataFrame()
-        return df[(df.index >= pd.Timestamp(lo)) & (df.index <= pd.Timestamp(hi) + pd.Timedelta(days=1))]
+        return df[(df.index >= pd.Timestamp(lo)) & (df.index <= pd.Timestamp(date.fromisoformat(hi) + timedelta(days=1)))]
     get.calls = calls
     return get
 
@@ -234,3 +234,138 @@ def test_long_windows_pick_coarser_steps():
     six_m = charts._date_ticks(date(2026, 6, 19), date(2026, 12, 16), False)
     gap = lambda t: (t[1].year - t[0].year) * 12 + t[1].month - t[0].month
     assert gap(five_y) > gap(six_m)
+
+
+# --- line and bar from named sources ---------------------------------------------------
+
+TABLES = {
+    "profit-loss": {"periods": ["Mar 2021", "Mar 2022", "Mar 2023", "Mar 2024", "Mar 2025", "Mar 2026", "TTM"],
+                    "rows": {"Sales": [100.0, 120.0, 140.0, 150.0, 160.0, 170.0, 175.0],
+                             "Net Profit": [10.0, 12.0, 14.0, 15.0, 30.0, 18.0, 17.0],
+                             "OPM %": [20.0, 21.0, 22.0, 21.0, 20.0, 19.0, 19.0]}},
+    "quarters": {"periods": ["Sep 2025", "Dec 2025", "Mar 2026", "Jun 2026"],
+                 "rows": {"Sales": [40.0, 41.0, 42.0, 43.0], "Net Profit": [4.0, 4.0, 4.0, 9.5]}},
+}
+
+
+def _tables(sym):
+    return TABLES
+
+
+def _spec(kind, *series, **extra):
+    return {"kind": kind, "series": list(series), **extra}
+
+
+def _fund(sym="ITC", metric="net_profit", **kw):
+    return {"source": "fundamental", "symbol": sym, "metric": metric, **kw}
+
+
+def _px(sym="ITC"):
+    return {"source": "price", "symbol": sym}
+
+
+def test_comparison_line_is_rebased_and_says_who_led(lex_home_tmp):
+    def fetch(sym, a, b):
+        step = 1.0 if sym == "ITC" else 0.2
+        idx = pd.bdate_range(end=TODAY, periods=300, name="timestamp")
+        return pd.DataFrame({"close": [200 + step * i for i in range(300)]}, index=idx)
+    out = charts.render_spec(_spec("line", _px("ITC"), _px("NIFTY 50"), days=180),
+                             fetch_prices=fetch, today=TODAY)
+    s = out["summary"]
+    assert [e["name"] for e in s["series"]] == ["ITC", "NIFTY 50"]
+    assert s["gap_pct_points"]["leader"] == "ITC" and s["gap_pct_points"]["points"] > 0
+    assert "rebased" in s["note"]
+    assert _png_size(charts.charts_dir() / out["file"]) == (1080, 1350)
+
+
+def test_a_comparison_flags_a_large_move_in_either_series(lex_home_tmp):
+    idx = pd.bdate_range(end=TODAY, periods=300, name="timestamp")
+
+    def fetch(sym, a, b):
+        close = [100.0] * 300
+        if sym == "ITC":
+            close[-50:] = [130.0] * 50
+        return pd.DataFrame({"close": close}, index=idx)
+    s = charts.render_spec(_spec("line", _px("ITC"), _px("TCS"), days=365), fetch_prices=fetch,
+                           today=TODAY)["summary"]
+    assert [m["series"] for m in s["large_one_day_moves"]] == ["ITC"] and "split/bonus" in s["note"]
+
+
+def test_bar_chart_reports_values_change_and_cagr_from_the_data(lex_home_tmp):
+    out = charts.render_spec(_spec("bar", _fund(metric="revenue", periods=6)),
+                             get_tables=_tables, today=TODAY)
+    e = out["summary"]["series"][0]
+    assert e["values"] == {"FY21": 100.0, "FY22": 120.0, "FY23": 140.0, "FY24": 150.0,
+                           "FY25": 160.0, "FY26": 170.0}               # TTM is not a fiscal year
+    assert e["change_pct"] == 70.0 and e["cagr_pct"] == 11.2
+    assert out["summary"]["basis"].startswith("consolidated")
+    assert _png_size(charts.charts_dir() / out["file"]) == (1080, 1350)
+
+
+def test_percentage_series_get_no_growth_rates(lex_home_tmp):
+    e = charts.render_spec(_spec("line", _fund(metric="operating_margin")), get_tables=_tables,
+                           today=TODAY)["summary"]["series"][0]
+    assert "change_pct" not in e and "cagr_pct" not in e
+
+
+def test_a_sharp_jump_in_a_reported_figure_is_flagged_not_explained(lex_home_tmp):
+    s = charts.render_spec(_spec("bar", _fund(periods=6)), get_tables=_tables, today=TODAY)["summary"]
+    assert [(w["period"], w["change_pct"]) for w in s["unusual_swings"]] == [("FY25", 100.0)]
+    assert "don't assert the cause" in s["note"]
+
+
+def test_quarterly_jumps_need_to_be_bigger_to_count(lex_home_tmp):
+    s = charts.render_spec(_spec("bar", _fund(frequency="quarterly", periods=4)), get_tables=_tables,
+                           today=TODAY)["summary"]
+    assert [w["period"] for w in s["unusual_swings"]] == ["Jun '26"]     # 4.0 -> 9.5 (+137%)
+    flat = charts.render_spec(_spec("bar", _fund(metric="revenue", frequency="quarterly", periods=4)),
+                              get_tables=_tables, today=TODAY)["summary"]
+    assert "unusual_swings" not in flat
+
+
+def test_gaps_in_reported_data_are_noted(lex_home_tmp):
+    gappy = {"quarters": {"periods": ["Sep 2025", "Dec 2025", "Mar 2026"],
+                          "rows": {"Net Profit": [4.0, None, 5.0]}}}
+    s = charts.render_spec(_spec("bar", _fund(frequency="quarterly", periods=3)),
+                           get_tables=lambda sym: gappy, today=TODAY)["summary"]
+    assert "gaps" in s["note"]
+
+
+@pytest.mark.parametrize("spec,match", [
+    (_spec("bar", _px()), "reported figures"),
+    (_spec("pie", _fund()), "kind must be"),
+    (_spec("line", _fund(metric="net_profit"), _fund(metric="operating_margin")), "mix units"),
+    (_spec("line", _px(), _fund()), "can't mix"),
+])
+def test_unsupported_charts_are_refused_and_nothing_is_written(lex_home_tmp, spec, match):
+    with pytest.raises(charts.ChartError, match=match):
+        charts.render_spec(spec, fetch_prices=_fetch(_prices()), get_tables=_tables, today=TODAY)
+    assert list(charts.charts_dir().iterdir()) == []
+
+
+def test_every_chart_kind_gets_a_bridge_safe_file_name(lex_home_tmp):
+    import re
+    for spec in (_spec("bar", _fund("M&M")), _spec("line", _fund("TCS", periods=4)),
+                 _spec("line", _px("NIFTY 50"), _px("ITC"), days=90)):
+        name = charts.render_spec(spec, fetch_prices=_fetch(_prices()), get_tables=_tables,
+                                  today=TODAY)["file"]
+        assert re.fullmatch(r"[A-Za-z0-9_]+-[0-9a-f]{10}\.png", name), name
+
+
+def test_the_rebase_baseline_stops_at_the_data_so_it_cannot_strike_through_labels(lex_home_tmp, monkeypatch):
+    plt, mdates = charts._pyplot()
+    seen, real = [], plt.subplots
+
+    def spy(*a, **k):
+        fig, ax = real(*a, **k)
+        seen.append(ax)
+        return fig, ax
+    monkeypatch.setattr(plt, "subplots", spy)
+    idx = pd.bdate_range(end=TODAY, periods=300, name="timestamp")
+    fetch = lambda sym, a, b: pd.DataFrame({"close": [100.0 + i for i in range(300)]}, index=idx)  # noqa: E731
+    charts.render_spec(_spec("line", _px("ITC"), _px("NIFTY 50"), days=180), fetch_prices=fetch, today=TODAY)
+    ax = seen[0]
+    last_x = mdates.date2num(idx[-1])
+    right_edge = ax.get_xlim()[1]
+    (segments,) = [c.get_segments() for c in ax.collections]
+    assert segments[0][1][0] <= last_x + 1e-6 < right_edge        # ends at the data, well short of the labels

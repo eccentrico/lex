@@ -76,7 +76,10 @@ lex/
   delegate.py      # nested agent.run() over a restricted tool set (research subagents)
   research.py      # deep_research: facts -> narrative -> bear passes -> parent synthesis
   reports.py       # saved reports under ~/.lex/research/<SYMBOL>/ + brief/full renderers
-  charts.py        # chart PNGs for the phone (matplotlib, optional `charts` extra)
+  charts.py        # chart PNGs for the phone (matplotlib, optional `charts` extra):
+                   #   price (+50/200d), line, bar
+  chart_data.py    # what a chart spec may ask for: sources (price, fundamental),
+                   #   units, validation -> Series
   quality.py       # structural score for a finished report; findings go to lex.log
   tools/
     __init__.py    # TOOLS = {name: {"schema": ..., "handler": ...}} -- plain dict, no registry
@@ -103,7 +106,9 @@ Two layers:
 2. **`services/`** — the finance data layer it calls into:
    - `services/indian_data/` — NSE/BSE sessions, announcements, events,
      earnings calendar, FII/DII flows, sector indices, screener/fundamental
-     service, symbol mapping, analyst estimates
+     service, `screener_tables.py` (the company page's P&L, quarterly, balance
+     sheet, cash flow and shareholding tables as period-aligned rows), symbol
+     mapping, analyst estimates
    - `services/valuation/dcf.py` (+ `sector_wacc_india.py`) — DCF
      scenario grid behind the `dcf_valuation` tool: growth x WACC fair values
      plus the growth the price implies, from Screener cash flows (FCF is built
@@ -163,7 +168,13 @@ reply) and `chart` (renders a PNG with `lex/charts.py`; the reply line carries
 `"images": [<bare file names>]` and the bridge sends them after the text, only
 from `~/.lex/charts`, then deletes them). Charts are built from data the tool
 fetches itself, never numbers the model supplies. Needs
-`pip install -e ".[charts]"`. Saved reports come from
+`pip install -e ".[charts]"`. The model picks the form and the data: `kind`
+price (one symbol, 50/200-day averages), line (2-4 series; prices rebased to 100,
+or reported figures) or bar (reported figures by period, grouped). One unit per
+chart; prices and reported figures never share one. Results carry flags the
+model must voice: `large_one_day_moves`, `unusual_swings` (a reported figure
+jumped, often a one-off), `averages_off_frame`. Reported figures are
+consolidated, from Screener. Saved reports come from
 `research_history`/`research_get`.
 
 `PHONE_TOOL_NAMES` in `lex/imessage.py` is the phone's tool set: market data,
