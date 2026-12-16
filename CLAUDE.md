@@ -80,6 +80,9 @@ lex/
                    #   price (+50/200d), line, bar
   chart_data.py    # what a chart spec may ask for: sources (price, fundamental),
                    #   units, validation -> Series
+  indicators.py    # technical-indicator catalog GENERATED from TA-Lib metadata (~155 entries);
+                   #   aliases, param validation, compute, per-indicator readings (facts)
+  chart_technical.py  # kind=technical chart: price + overlays + sub-panels, explicit date windows
   quality.py       # structural score for a finished report; findings go to lex.log
   tools/
     __init__.py    # TOOLS = {name: {"schema": ..., "handler": ...}} -- plain dict, no registry
@@ -176,6 +179,23 @@ model must voice: `large_one_day_moves`, `unusual_swings` (a reported figure
 jumped, often a one-off), `averages_off_frame`. Reported figures are
 consolidated, from Screener. Saved reports come from
 `research_history`/`research_get`.
+
+`kind` technical (`lex/chart_technical.py`): one symbol, `days` or `start`/`end`
+(YYYY-MM-DD), and `indicators: [{name, params?}]` — at most 3 overlays on the price
+and 2 panels under it. The catalog is generated from TA-Lib's own metadata
+(`lex/indicators.py`), not hand-written; only what the metadata can't say is kept by
+hand there: `DENY` (look-ahead/second-series/candle indicators), `OVERLAY_EXTRA`/
+`PANEL_OVERRIDE` (placement), `GUIDES` (RSI 30/70 ...), `ALIASES`, parameter words
+(`period`/`window`/`length` -> `timeperiod`, BBANDS `std`, `matype` names). A
+non-price output of an overlay (SuperTrend's +/-1) is dropped by the scale guard and
+reported as `outputs_not_drawn`. The tool returns each indicator's readings
+(`percent_b`/bandwidth/squeeze for Bollinger, days beyond 70/30 for RSI, last cross
+for MACD, generic last/low/high/percentile for the rest) so the model never does
+rolling arithmetic. The phone-only read-only `chart_catalog(query)` tool lets the
+model look indicators up; unknown names are refused with near matches and logged
+(name only) at info level. Needs `TA-Lib` (in the `charts` extra; prebuilt wheels).
+If you add an indicator rule, add a reference test against an independent calculation
+in `tests/lex/test_indicators.py`; the bulk sanity test covers the whole catalog.
 
 `PHONE_TOOL_NAMES` in `lex/imessage.py` is the phone's tool set: market data,
 research, read-only watchlist status. Portfolio, order book, thesis notes,
