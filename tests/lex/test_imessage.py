@@ -64,14 +64,6 @@ def test_handle_failure_returns_generic_text_and_keeps_history_clean(lex_home_tm
     assert state.messages == [] and sessions.load(state.session) == []
 
 
-def test_new_command_switches_session_and_pointer(lex_home_tmp):
-    state = imessage.open_state()
-    old = state.session
-    assert "fresh" in imessage.handle(FakeClient(), "m", state, _tools(), "/new")
-    assert state.session != old
-    assert imessage.open_state().session == state.session
-
-
 def test_open_state_resumes_previous_conversation(lex_home_tmp):
     state = imessage.open_state()
     imessage.handle(FakeClient("hello"), "m", state, _tools(), "hi")
@@ -80,10 +72,18 @@ def test_open_state_resumes_previous_conversation(lex_home_tmp):
     assert [m["content"] for m in again.messages] == ["hi", "hello"]
 
 
-def test_unknown_command_and_empty_text(lex_home_tmp):
+def test_empty_text_is_ignored_and_slash_text_is_just_text(lex_home_tmp):
     state = imessage.open_state()
-    assert "/research" in imessage.handle(FakeClient(), "m", state, _tools(), "/wat")
-    assert imessage.handle(FakeClient(), "m", state, _tools(), "   ") == ""
+    client = FakeClient("on it")
+    assert imessage.handle(client, "m", state, _tools(), "   ") == ""
+    assert client.calls == []
+    # no slash commands: "/new" and "/research TCS" reach the model as ordinary messages
+    for text in ("/new", "/research TCS", "/help"):
+        assert imessage.handle(client, "m", state, _tools(), text) == "on it"
+    last_user = [[m for m in c["messages"] if m["role"] == "user"][-1]["content"]
+                 for c in client.calls]
+    assert last_user == ["/new", "/research TCS", "/help"]
+    assert not hasattr(imessage, "HELP")
 
 
 def test_serve_protocol_skips_garbage_and_echoes_ids(lex_home_tmp):
@@ -124,7 +124,7 @@ class ReactingClient:
 
 
 def _phone_tools(state):
-    return {**_tools(), **imessage.reaction_tool(state)}
+    return {**_tools(), **imessage.phone_only_tools(state)}
 
 
 def test_react_tool_is_phone_only_and_lists_the_native_tapbacks():
@@ -172,3 +172,51 @@ def test_phone_prompt_tells_the_model_when_to_react(lex_home_tmp):
     system = client.calls[0]["messages"][0]["content"]
     assert "react tool" in system and "Never react to every message" in system
     assert "react" in {t["function"]["name"] for t in client.calls[0]["tools"]}
+
+
+# --- new_conversation (the old /new, asked for in words) ----------------------
+
+class CallingClient:
+    """First completion calls `tool`; the next answers `reply`."""
+    def __init__(self, tool, args=None, reply="Fresh start."):
+        self.tool, self.args, self.reply, self.n = tool, args or {}, reply, 0
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+    def _create(self, **kw):
+        self.n += 1
+        if self.n == 1:
+            arguments = json.dumps(self.args)
+            call = SimpleNamespace(
+                id="c1", type="function",
+                function=SimpleNamespace(name=self.tool, arguments=arguments),
+                model_dump=lambda: {"id": "c1", "type": "function",
+                                    "function": {"name": self.tool, "arguments": arguments}})
+            msg = SimpleNamespace(content="", tool_calls=[call])
+        else:
+            msg = SimpleNamespace(content=self.reply, tool_calls=None)
+        return SimpleNamespace(choices=[SimpleNamespace(message=msg)])
+
+
+def test_new_conversation_tool_switches_session_after_the_reply(lex_home_tmp):
+    state = imessage.open_state()
+    old = state.session
+    imessage.handle(FakeClient("hello"), "m", state, _phone_tools(state), "hi")
+    reply = imessage.handle(CallingClient("new_conversation"), "m", state,
+                            _phone_tools(state), "let's start over")
+    assert reply == "Fresh start."
+    assert state.session != old and state.messages == [] and not state.reset
+    assert imessage.open_state().session == state.session          # pointer moved too
+    assert [m["content"] for m in sessions.load(old)][-2:] == ["let's start over", "Fresh start."]
+
+
+def test_conversation_is_not_reset_unless_the_model_asks(lex_home_tmp):
+    state = imessage.open_state()
+    old = state.session
+    imessage.handle(FakeClient("ok"), "m", state, _phone_tools(state), "start over please")
+    assert state.session == old and len(state.messages) == 2
+
+
+def test_new_conversation_is_phone_only_and_takes_no_arguments():
+    assert "new_conversation" not in TOOLS
+    tool = imessage.conversation_tool(imessage.State(session=None))["new_conversation"]
+    assert tool["schema"]["parameters"]["properties"] == {}

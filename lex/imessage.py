@@ -12,6 +12,11 @@ tool, applied by the bridge to the user's message.
 Messages are answered one at a time, in order. stdout carries the protocol and
 nothing else — anything that prints stray text is pointed at stderr.
 
+There are no slash commands on this channel: every message, including one that
+happens to start with "/", goes to the model as plain text. The two things a
+command used to do that a tool couldn't (a fresh conversation, a tapback) are
+the phone-only `new_conversation` and `react` tools below.
+
 Tool set: market data, research and read-only watchlist status. Portfolio,
 order book, thesis notes, memory writes and watchlist edits stay terminal-only:
 web content a research pass reads must never be able to reach anything stateful
@@ -48,18 +53,12 @@ REACTIONS = ("love", "like", "dislike", "laugh", "emphasize", "question")
 # bounds what a never-ending text thread feeds back into every request.
 MAX_HISTORY = 40
 
-HELP = """Just ask me anything about the market, a stock or a fund.
-/research SYMBOL — full research brief (add --full for every section, --quick for a faster one)
-/reports SYMBOL — past reports for a symbol
-/new — start a fresh conversation
-/help — this message"""
-
-
 @dataclass
 class State:
     session: Path
     messages: list = field(default_factory=list)
     reaction: str | None = None   # tapback chosen this turn, sent with the reply
+    reset: bool = False           # new_conversation was called: start fresh after this turn
 
 
 def reaction_tool(state: State) -> dict:
@@ -84,6 +83,29 @@ def reaction_tool(state: State) -> dict:
                 "required": ["kind"]},
         },
         "handler": handler}}
+
+
+def conversation_tool(state: State) -> dict:
+    """The phone-only `new_conversation` tool: the old /new, asked for in words."""
+    def handler(args: dict, **kwargs) -> str:
+        state.reset = True
+        return _ok({"queued": True, "note": "a fresh conversation starts after this reply; "
+                    "confirm briefly and do not rely on earlier messages"})
+    return {"new_conversation": {
+        "schema": {
+            "name": "new_conversation",
+            "description": ("Clear this phone conversation's history and start fresh after "
+                            "your reply. Only when the user clearly asks to start over / "
+                            "reset / forget this thread; saved research and memory are not "
+                            "touched."),
+            "parameters": {"type": "object", "properties": {}},
+        },
+        "handler": handler}}
+
+
+def phone_only_tools(state: State) -> dict:
+    """Tools that exist only on this channel and act on its per-turn state."""
+    return {**reaction_tool(state), **conversation_tool(state)}
 
 
 def plain(text: str) -> str:
@@ -126,60 +148,23 @@ def _fresh() -> State:
     return State(session=session)
 
 
-def _research(args: list) -> str:
-    from lex import reports, research
-    flags = {a for a in args if a.startswith("-")}
-    symbols = [a for a in args if not a.startswith("-")]
-    if not symbols:
-        return "Usage: /research SYMBOL [--full] [--quick]"
-    symbol = symbols[0].upper()
-    try:
-        report = research.run_and_save(
-            symbol, depth="brief" if "--quick" in flags else "full")
-    except Exception as e:
-        logger.exception("/research failed for %s", symbol)
-        return f"Research on {symbol} failed: {e}. Nothing was saved."
-    return plain(reports.render(report, mode="full" if "--full" in flags else "brief"))
-
-
-def _reports(args: list) -> str:
-    from lex import reports
-    if not args:
-        symbols = reports.researched_symbols()
-        return "\n".join(f"{s} ({len(reports.history(s))})" for s in symbols) \
-            or "No saved reports yet — try /research SYMBOL."
-    symbol = args[0].upper()
-    history = reports.history(symbol)
-    if not history:
-        return f"No saved reports for {symbol}."
-    return "\n".join(f"{h['n']}. {h['age']} — {h['stance'] or 'no verdict'} / "
-                     f"{h['confidence'] or 'unknown'}" for h in history)
-
-
 def handle(client, model, state: State, tools: dict, text: str) -> str:
     """One inbound message -> one reply string. Never raises."""
     text = (text or "").strip()
-    state.reaction = None
+    state.reaction, state.reset = None, False
     if not text:
         return ""
     try:
-        if text.startswith("/"):
-            cmd, *args = text.split()
-            if cmd == "/new":
-                fresh = _fresh()
-                state.session, state.messages = fresh.session, []
-                return "Started a fresh conversation."
-            if cmd == "/research":
-                return _research(args)
-            if cmd == "/reports":
-                return _reports(args)
-            return HELP
         state.messages[:] = trim(state.messages)
-        return plain(chat.take_turn(client, model, state, text, tools,
-                                    channel=CHANNEL))
+        reply = plain(chat.take_turn(client, model, state, text, tools, channel=CHANNEL))
+        if state.reset:
+            fresh = _fresh()
+            state.session, state.messages = fresh.session, []
+            state.reset = False
+        return reply
     except Exception:
         logger.exception("imessage turn failed")
-        state.reaction = None
+        state.reaction, state.reset = None, False
         return "Something went wrong on my side — try again in a moment."
 
 
@@ -213,7 +198,7 @@ def main() -> None:
     from lex.tools import TOOLS
     state = open_state()
     tools = {k: v for k, v in TOOLS.items() if k in PHONE_TOOL_NAMES}
-    tools.update(reaction_tool(state))
+    tools.update(phone_only_tools(state))
     serve(llm.make_client(), llm.default_model(), state, tools, sys.stdin, out)
 
 
