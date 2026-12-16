@@ -3,6 +3,7 @@ from lex.memory import handle_memory_save
 from lex.tools.market import (
     handle_symbol_search, handle_market_quote, handle_price_history,
     handle_market_overview, handle_fundamentals, handle_market_events)
+from lex.tools.valuation import handle_dcf_valuation
 from lex.tools.ownership import (
     handle_ownership_signals, handle_corporate_actions)
 from lex.tools.peers import handle_peer_comparison
@@ -454,6 +455,31 @@ TOOLS = {
         },
         "handler": handle_web_fetch,
     },
+    "dcf_valuation": {
+        "schema": {
+            "name": "dcf_valuation",
+            "description": ("Discounted-cash-flow SCENARIO GRID for a non-financial NSE company, "
+                            "from Screener cash flows: fair value per share across starting-growth "
+                            "x discount-rate scenarios, plus the growth the current price already "
+                            "implies (reverse DCF). It never returns a single fair value and you "
+                            "must not quote one: use it to test what a price assumes, and say "
+                            "how sensitive the answer is. Refuses banks/lenders and companies "
+                            "with zero or negative base free cash flow; read its warnings (net "
+                            "debt excludes investments; lumpy FCF). All percentages are plain "
+                            "numbers (8 = 8%)."),
+            "parameters": {"type": "object", "properties": {
+                "symbol": {"type": "string", "description": "Exact NSE tradingsymbol"},
+                "growth_pct": {"type": "array", "items": {"type": "number"},
+                               "description": "Starting FCF growth scenarios, default [4, 8, 12]; fades to terminal over 10y"},
+                "wacc_pct": {"type": "array", "items": {"type": "number"},
+                             "description": "Discount rates, default sector WACC -1/0/+1 points"},
+                "terminal_growth_pct": {"type": "number", "description": "Default 2.5"},
+                "base_fcf_cr": {"type": "number", "description": "Override base FCF (Rs crore) with a normalised figure; default is the last-3-fiscal-year mean"},
+                "net_debt_cr": {"type": "number", "description": "Override net debt (Rs crore), e.g. after subtracting liquid investments you have sourced"}},
+                "required": ["symbol"]},
+        },
+        "handler": handle_dcf_valuation,
+    },
     "memory_save": {
         "schema": {
             "name": "memory_save",
@@ -515,3 +541,18 @@ TOOLS = {
         "handler": _lazy_research_get,
     },
 }
+
+
+# Prompt-injection guard (enforced in lex/agent.py, per turn). Reading untrusted
+# text taints the turn; once tainted, guarded tools are withdrawn until the
+# user's next message. Add new tools to one of these sets *consciously*:
+#   TAINTING - returns text an outsider can write: the web, or reports built on it
+#   GUARDED  - persists state or reads the user's private data
+TAINTING = frozenset({"web_search", "web_fetch", "deep_research", "fund_research"})
+GUARDED = frozenset({"memory_save", "thesis_note", "watchlist_add", "watchlist_remove",
+                     "mf_watchlist_add", "mf_watchlist_remove", "portfolio_status",
+                     "order_book"})
+for _name in TAINTING:
+    TOOLS[_name]["taints"] = True
+for _name in GUARDED:
+    TOOLS[_name]["guarded"] = True

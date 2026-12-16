@@ -103,8 +103,12 @@ Two layers:
    - `services/indian_data/` — NSE/BSE sessions, announcements, events,
      earnings calendar, FII/DII flows, sector indices, screener/fundamental
      service, symbol mapping, analyst estimates
-   - `services/valuation/dcf.py` (+ `sector_wacc_india.py`) — DCF valuation
-     recipe used by the `finance-analysis` playbook
+   - `services/valuation/dcf.py` (+ `sector_wacc_india.py`) — DCF
+     scenario grid behind the `dcf_valuation` tool: growth x WACC fair values
+     plus the growth the price implies, from Screener cash flows (FCF is built
+     from the cash-flow lines; shares = market cap / price). Never a point
+     estimate; refuses banks/lenders and non-positive base FCF; net debt
+     excludes investments (the result says so)
    - `services/kite_auth.py`, `services/kite_data.py` — Kite Connect auth
      (TOTP, non-interactive) and data access
    - `services/market_calendar.py` — NSE trading calendar
@@ -132,8 +136,8 @@ through the real pipeline against a scripted LLM — no network, no Kite.
 Subagents spawned via `delegate_research` (`lex/delegate.py`) get a
 restricted tool set — `RESEARCH_TOOL_NAMES` in `lex/delegate.py` — read-only
 market data only (symbol search, quotes, history, overview, fundamentals,
-events, corporate actions, ownership signals, peers, technicals, web
-search/fetch): no portfolio/watchlist tools, no memory writes, no saved
+events, corporate actions, ownership signals, peers, technicals, dcf_valuation,
+web search/fetch): no portfolio/watchlist tools, no memory writes, no saved
 research (a pass that can read our previous verdict is not an independent
 look), no recursive delegation. This is what keeps prompt injection via a
 subagent's web research from reaching anything stateful. If you add a new
@@ -182,6 +186,17 @@ uses `get_holdings(strict=True)` so it can never read as "no holdings".
   no index resolves through the instruments dump. An empty list means the
   endpoint was unavailable — `technicals` reports that as "unknown" rather
   than treating it as a flat index.
+- The earnings calendar is NSE board-meeting intimations that mention financial
+  results (`services/indian_data/earnings_calendar.py`): dates only, no EPS
+  estimates/actuals, so only the pre-earnings flag can fire. FMP's plan here
+  excludes Indian symbols (HTTP 402), so analyst estimates stay empty.
+- Prompt-injection guard: `TAINTING` (web_search, web_fetch, deep_research,
+  fund_research) and `GUARDED` (memory/thesis/watchlist writes, portfolio,
+  order book) in `lex/tools/__init__.py`. Once a turn calls a tainting tool,
+  `agent.run` withdraws the guarded tools until the next user message. New
+  tool that writes state or reads private data -> add it to `GUARDED`; new tool
+  that returns third-party text -> `TAINTING`. `web_fetch` also refuses
+  non-public addresses (every redirect hop checked) and fences its output.
 - Research subagents are tool-restricted by `RESEARCH_TOOL_NAMES` in
   `lex/delegate.py` — extend that set consciously, not automatically.
 - No trade execution path — Lex is a research tool, not a broker client.

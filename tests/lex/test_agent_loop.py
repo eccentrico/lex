@@ -121,3 +121,80 @@ def test_max_iters_stops():
     c = FakeClient([_resp(tool_calls=[_tc(str(i), "echo", "{}")]) for i in range(5)])
     out = agent.run(c, "m", [{"role": "user", "content": "go"}], _tools([]), max_iters=3)
     assert "stopped" in out
+
+
+# --- prompt-injection guard: reading untrusted text withdraws guarded tools ---
+
+class RecordingClient(FakeClient):
+    """Remembers which tool names were offered on each completion."""
+    def __init__(self, responses):
+        super().__init__(responses)
+        self.offered = []
+
+    def _create(self, **kwargs):
+        self.offered.append({t["function"]["name"] for t in kwargs["tools"] or []})
+        return super()._create(**kwargs)
+
+
+def _guard_tools(log):
+    def rec(name):
+        return lambda a: log.append(name) or json.dumps({"success": True, "data": name})
+    mk = lambda n, **flags: {"schema": {"name": n, "parameters": {}}, "handler": rec(n), **flags}
+    return {"web_fetch": mk("web_fetch", taints=True),
+            "memory_save": mk("memory_save", guarded=True),
+            "portfolio_status": mk("portfolio_status", guarded=True),
+            "market_quote": mk("market_quote")}
+
+
+def test_guarded_tools_are_withdrawn_after_reading_the_web():
+    log = []
+    c = RecordingClient([
+        _resp(tool_calls=[_tc("1", "web_fetch", "{}")]),
+        _resp(tool_calls=[_tc("2", "memory_save", "{}"), _tc("3", "market_quote", "{}")]),
+        _resp(content="done")])
+    msgs = [{"role": "user", "content": "go"}]
+    assert agent.run(c, "m", msgs, _guard_tools(log)) == "done"
+    assert c.offered[0] == {"web_fetch", "memory_save", "portfolio_status", "market_quote"}
+    assert c.offered[1] == {"web_fetch", "market_quote"}        # guarded ones gone
+    assert log == ["web_fetch", "market_quote"]                 # memory_save never ran
+    blocked = [json.loads(m["content"]) for m in msgs if m["role"] == "tool"][1]
+    assert not blocked["success"] and "next message" in blocked["error"]
+
+
+def test_a_call_to_a_withdrawn_tool_is_still_refused():
+    log = []
+    c = RecordingClient([
+        _resp(tool_calls=[_tc("1", "web_fetch", "{}"), _tc("2", "portfolio_status", "{}")]),
+        _resp(content="ok")])
+    agent.run(c, "m", [{"role": "user", "content": "go"}], _guard_tools(log))
+    assert log == ["web_fetch"]          # same-message call is refused once tainted
+
+
+def test_guarded_tools_work_when_the_web_was_not_touched():
+    log = []
+    c = RecordingClient([_resp(tool_calls=[_tc("1", "memory_save", "{}")]),
+                         _resp(content="saved")])
+    agent.run(c, "m", [{"role": "user", "content": "go"}], _guard_tools(log))
+    assert log == ["memory_save"]
+
+
+def test_taint_resets_on_the_next_turn():
+    log = []
+    tools = _guard_tools(log)
+    agent.run(RecordingClient([_resp(tool_calls=[_tc("1", "web_fetch", "{}")]),
+                               _resp(content="a")]),
+              "m", [{"role": "user", "content": "one"}], tools)
+    c2 = RecordingClient([_resp(tool_calls=[_tc("2", "memory_save", "{}")]),
+                          _resp(content="b")])
+    agent.run(c2, "m", [{"role": "user", "content": "two"}], tools)
+    assert log == ["web_fetch", "memory_save"]
+
+
+def test_real_tool_flags_cover_the_dangerous_set():
+    from lex.tools import GUARDED, TAINTING, TOOLS
+    assert GUARDED <= set(TOOLS) and TAINTING <= set(TOOLS)
+    assert {n for n, t in TOOLS.items() if t.get("guarded")} == set(GUARDED)
+    assert {n for n, t in TOOLS.items() if t.get("taints")} == set(TAINTING)
+    # nothing that writes or reads private data may be left unguarded
+    assert {"memory_save", "thesis_note", "watchlist_add", "watchlist_remove",
+            "portfolio_status", "order_book"} <= GUARDED

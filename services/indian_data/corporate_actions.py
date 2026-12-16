@@ -10,7 +10,7 @@ announcement subjects for corporate-action keywords: noisier, but a filed
 announcement about a dividend is better than a silent gap.
 """
 import logging
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Optional
 
 from services.indian_data.nse_session import nse_get
@@ -151,8 +151,13 @@ def _fmt(d: date) -> str:
 
 
 def _sort_key(value) -> str:
-    """DD-MM-YYYY -> sortable YYYY-MM-DD; anything unparseable sorts last."""
+    """DD-MM-YYYY or DD-Mon-YYYY -> sortable YYYY-MM-DD; unparseable sorts last."""
     text = str(value or "").strip()
+    for fmt in ("%d-%b-%Y",):
+        try:
+            return datetime.strptime(text, fmt).date().isoformat()
+        except ValueError:
+            pass
     parts = text.split("-")
     if len(parts) == 3 and len(parts[0]) == 2:
         return f"{parts[2]}-{parts[1]}-{parts[0]}"

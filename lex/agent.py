@@ -25,10 +25,10 @@ def run(client, model, messages, tools, max_iters=20, on_token=None, on_tool=Non
     value because an uncapped call asking for several sections of prose plus
     a verdict has no ceiling on how long the provider can take to generate it.
     """
-    schemas = [{"type": "function", "function": t["schema"]}
-               for t in tools.values()] or None
     extra = {"max_tokens": max_tokens} if max_tokens is not None else {}
+    tainted = False  # untrusted text (web, research built on it) is in this turn's context
     for _ in range(max_iters):
+        schemas = _schemas(tools, tainted)
         if on_token is None:
             msg = client.chat.completions.create(
                 model=model, messages=messages, tools=schemas,
@@ -42,10 +42,19 @@ def run(client, model, messages, tools, max_iters=20, on_token=None, on_tool=Non
         messages.append({"role": "assistant", "content": msg.content or "",
                          "tool_calls": [tc.model_dump() for tc in msg.tool_calls]})
         for tc in msg.tool_calls:
+            tool = tools.get(tc.function.name) or {}
             if on_tool is not None:
                 on_tool(tc.function.name)
-            messages.append({"role": "tool", "tool_call_id": tc.id,
-                             "content": _call(tools, tc)})
+            if tainted and tool.get("guarded"):
+                logger.warning("blocked %s: untrusted content already read this turn",
+                               tc.function.name)
+                result = json.dumps({"success": False, "error": _BLOCKED.format(
+                    name=tc.function.name)})
+            else:
+                result = _call(tools, tc)
+            if tool.get("taints"):
+                tainted = True
+            messages.append({"role": "tool", "tool_call_id": tc.id, "content": result})
     return "(stopped: hit max tool iterations — ask me to continue)"
 
 
@@ -78,6 +87,20 @@ def _tool_call_ns(v: dict) -> SimpleNamespace:
             "function": {"name": v["name"], "arguments": v["arguments"]}}
     return SimpleNamespace(id=v["id"], function=SimpleNamespace(
         name=v["name"], arguments=v["arguments"]), model_dump=lambda: dump)
+
+
+_BLOCKED = (
+    "{name} is unavailable for the rest of this turn: web content was read earlier "
+    "in it, and a web page must never be able to trigger a write or a read of the "
+    "user's private data. Tell the user plainly that you read the web this turn, so "
+    "you can't do this until their next message, and ask them to repeat the request.")
+
+
+def _schemas(tools, tainted):
+    """Tool schemas the model may see; guarded tools disappear once tainted."""
+    out = [{"type": "function", "function": t["schema"]}
+           for t in tools.values() if not (tainted and t.get("guarded"))]
+    return out or None
 
 
 def _call(tools, tc) -> str:

@@ -1,119 +1,125 @@
 """
 Earnings Calendar Service.
 
-Fetches upcoming and recent earnings dates from FMP so the system can:
+Results dates come from NSE's board-meeting intimations: a company must tell
+the exchange ahead of the board meeting that will approve its financial
+results, so "board meeting to consider results on <date>" is the earliest
+public signal of a results date. (FMP was the original source, but its plan
+here excludes Indian symbols.) NSE publishes no EPS estimates or actuals, so
+`eps_*`/`revenue_*`/`surprise_pct` are always None and the post-earnings
+beat/miss flags never fire; only the pre-earnings caution does.
 
-1. Pre-earnings caution (within DAYS_BEFORE_WARNING trading days of results):
-   - Reduce suggested position sizes by 30%
-   - Lower confidence cap to 0.70
-   - Add "pre_earnings_caution" flag to pm_decisions reasoning
-
-2. Post-earnings surprise (results released today or yesterday):
-   - Compute surprise % = (actual EPS - estimated EPS) / abs(estimated EPS)
-   - Positive surprise > +10%  → boost research confidence +0.10
-   - Negative surprise < -10%  → add "earnings_miss" red flag
-   These signals feed the researcher and portfolio_manager.
-
-FMP endpoint used: /v3/earning_calendar?from=YYYY-MM-DD&to=YYYY-MM-DD
+get_earnings_flags() turns the calendar into position-sizing hints:
+  - within DAYS_BEFORE_WARNING days of results: size x0.70, confidence cap 0.70
 """
 
 import logging
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Optional
+
+from services.indian_data.nse_session import nse_get
 
 logger = logging.getLogger(__name__)
 
-# How many trading days ahead to flag pre-earnings caution
+# How many days ahead to flag pre-earnings caution
 DAYS_BEFORE_WARNING = 5
 # Position size penalty for upcoming earnings
 PRE_EARNINGS_SIZE_FACTOR = 0.70    # reduce to 70% of normal
 PRE_EARNINGS_CONFIDENCE_CAP = 0.70
 
-# EPS surprise thresholds
+# EPS surprise thresholds (only usable if a source ever supplies actuals)
 STRONG_BEAT_PCT = 10.0    # > +10% surprise = strong beat
 STRONG_MISS_PCT = -10.0   # < -10% surprise = strong miss
 
-# Same-day in-memory cache
-_CACHE: dict[str, Any] = {}
+# Same-day in-memory cache, keyed by (symbol, from, to). Failures aren't cached.
+_CACHE: dict[tuple, list[dict[str, Any]]] = {}
 _CACHE_DATE: Optional[date] = None
 
 
-def get_earnings_calendar(from_date: Optional[date] = None,
-                          to_date: Optional[date] = None) -> list[dict[str, Any]]:
-    """
-    Fetch earnings calendar from FMP for the given date range.
+def _is_results(row: dict[str, Any]) -> bool:
+    text = f"{row.get('bm_purpose') or ''} {row.get('bm_desc') or ''}".lower()
+    return "financial result" in text or "results" in text
 
-    Defaults to today ± 14 days if not specified.
+
+def _parse_date(text: Any) -> Optional[date]:
+    raw = str(text or "").strip()
+    for fmt in ("%d-%b-%Y", "%d-%m-%Y"):
+        try:
+            return datetime.strptime(raw, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def get_earnings_calendar(from_date: Optional[date] = None,
+                          to_date: Optional[date] = None,
+                          symbol: Optional[str] = None) -> list[dict[str, Any]]:
+    """
+    Board meetings that will consider financial results, from NSE.
+
+    Market-wide by default (today -7 / +14 days). With `symbol`, only that
+    company, over a wider default window (today -30 / +90 days) since a single
+    company's next results date is often more than two weeks out.
 
     Returns:
-        List of dicts: [{symbol, date, eps_estimated, eps_actual, revenue_estimated,
-                         revenue_actual, surprise_pct}, ...]
+        [{symbol, company, date, date_str, purpose, source, eps_estimated,
+          eps_actual, revenue_estimated, revenue_actual, surprise_pct}, ...]
+        sorted by date; [] when NSE is unavailable or nothing is scheduled.
     """
-    global _CACHE, _CACHE_DATE
+    global _CACHE_DATE
     today = date.today()
+    sym = symbol.strip().upper() if symbol else None
+    from_d = from_date or today - timedelta(days=30 if sym else 7)
+    to_d = to_date or today + timedelta(days=90 if sym else 14)
 
-    if _CACHE_DATE == today and _CACHE.get("calendar"):
-        return _CACHE["calendar"]
+    if _CACHE_DATE != today:
+        _CACHE.clear()
+        _CACHE_DATE = today
+    key = (sym, from_d, to_d)
+    if key in _CACHE:
+        return _CACHE[key]
 
-    from_d = from_date or (today - timedelta(days=7))
-    to_d   = to_date   or (today + timedelta(days=14))
+    params = {
+        "index": "equities",
+        "from_date": from_d.strftime("%d-%m-%Y"),
+        "to_date": to_d.strftime("%d-%m-%Y"),
+    }
+    if sym:
+        params["symbol"] = sym
 
     try:
-        try:
-            from services.indian_data.fmp_service import _get, _f as _ff
-        except ImportError:
-            # lex: not vendored (fmp) — degrade gracefully. FMP is the only
-            # earnings-calendar source, so the calendar is empty in v1; callers
-            # (get_earnings_flags) already handle an empty list.
-            logger.debug("fmp_service not vendored; earnings calendar unavailable")
+        data = nse_get("/api/corporate-board-meetings", params=params)
+        if not isinstance(data, list):
+            logger.warning("NSE board-meetings feed unavailable; earnings calendar empty")
             return []
 
-        data = _get("/v3/earning_calendar", params={
-            "from": from_d.strftime("%Y-%m-%d"),
-            "to":   to_d.strftime("%Y-%m-%d"),
-        })
-        if not data or not isinstance(data, list):
-            return []
-
-        rows = []
+        rows: dict[tuple[str, date], dict[str, Any]] = {}
         for item in data:
-            sym_raw = str(item.get("symbol") or "")
-            # Only include .NS (Indian) symbols
-            if not sym_raw.upper().endswith(".NS"):
+            if not _is_results(item):
                 continue
-
-            symbol = sym_raw.upper().replace(".NS", "")
-            report_date_str = str(item.get("date") or "")[:10]
-            try:
-                report_date = date.fromisoformat(report_date_str)
-            except ValueError:
+            symbol_out = str(item.get("bm_symbol") or "").strip().upper()
+            meeting = _parse_date(item.get("bm_date"))
+            if not symbol_out or meeting is None:
                 continue
-
-            eps_est    = _ff(item.get("epsEstimated"))
-            eps_actual = _ff(item.get("eps"))
-            rev_est    = _ff(item.get("revenueEstimated"))
-            rev_actual = _ff(item.get("revenue"))
-
-            surprise_pct = None
-            if eps_est and eps_actual and abs(eps_est) > 0:
-                surprise_pct = round((eps_actual - eps_est) / abs(eps_est) * 100, 2)
-
-            rows.append({
-                "symbol":             symbol,
-                "date":               report_date,
-                "date_str":           report_date_str,
-                "eps_estimated":      eps_est,
-                "eps_actual":         eps_actual,
-                "revenue_estimated":  rev_est,
-                "revenue_actual":     rev_actual,
-                "surprise_pct":       surprise_pct,
+            # NSE lists an intimation and a "Financial Results" row per meeting.
+            rows.setdefault((symbol_out, meeting), {
+                "symbol":            symbol_out,
+                "company":           item.get("sm_name"),
+                "date":              meeting,
+                "date_str":          meeting.isoformat(),
+                "purpose":           str(item.get("bm_desc") or item.get("bm_purpose") or "").strip(),
+                "source":            "nse_board_meeting",
+                "eps_estimated":     None,
+                "eps_actual":        None,
+                "revenue_estimated": None,
+                "revenue_actual":    None,
+                "surprise_pct":      None,
             })
 
-        rows.sort(key=lambda r: r["date"])
-        _CACHE["calendar"] = rows
-        _CACHE_DATE = today
-        logger.info(f"Earnings calendar: {len(rows)} Indian stock events in range")
-        return rows
+        out = sorted(rows.values(), key=lambda r: (r["date"], r["symbol"]))
+        _CACHE[key] = out
+        logger.info("Earnings calendar: %d results meetings in range", len(out))
+        return out
 
     except Exception as e:
         logger.warning(f"Earnings calendar fetch failed: {e}")
@@ -143,7 +149,8 @@ def get_earnings_flags(symbols: list[str]) -> dict[str, dict[str, Any]]:
         }
     """
     today = date.today()
-    calendar = get_earnings_calendar()
+    calendar = get_earnings_calendar(
+        from_date=today, to_date=today + timedelta(days=DAYS_BEFORE_WARNING))
     if not calendar:
         return {}
 
