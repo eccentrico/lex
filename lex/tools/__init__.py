@@ -515,3 +515,18 @@ TOOLS = {
         "handler": _lazy_research_get,
     },
 }
+
+
+# Prompt-injection guard (enforced in lex/agent.py, per turn). Reading untrusted
+# text taints the turn; once tainted, guarded tools are withdrawn until the
+# user's next message. Add new tools to one of these sets *consciously*:
+#   TAINTING - returns text an outsider can write: the web, or reports built on it
+#   GUARDED  - persists state or reads the user's private data
+TAINTING = frozenset({"web_search", "web_fetch", "deep_research", "fund_research"})
+GUARDED = frozenset({"memory_save", "thesis_note", "watchlist_add", "watchlist_remove",
+                     "mf_watchlist_add", "mf_watchlist_remove", "portfolio_status",
+                     "order_book"})
+for _name in TAINTING:
+    TOOLS[_name]["taints"] = True
+for _name in GUARDED:
+    TOOLS[_name]["guarded"] = True

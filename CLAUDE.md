@@ -186,6 +186,13 @@ uses `get_holdings(strict=True)` so it can never read as "no holdings".
   results (`services/indian_data/earnings_calendar.py`): dates only, no EPS
   estimates/actuals, so only the pre-earnings flag can fire. FMP's plan here
   excludes Indian symbols (HTTP 402), so analyst estimates stay empty.
+- Prompt-injection guard: `TAINTING` (web_search, web_fetch, deep_research,
+  fund_research) and `GUARDED` (memory/thesis/watchlist writes, portfolio,
+  order book) in `lex/tools/__init__.py`. Once a turn calls a tainting tool,
+  `agent.run` withdraws the guarded tools until the next user message. New
+  tool that writes state or reads private data -> add it to `GUARDED`; new tool
+  that returns third-party text -> `TAINTING`. `web_fetch` also refuses
+  non-public addresses (every redirect hop checked) and fences its output.
 - Research subagents are tool-restricted by `RESEARCH_TOOL_NAMES` in
   `lex/delegate.py` — extend that set consciously, not automatically.
 - No trade execution path — Lex is a research tool, not a broker client.
