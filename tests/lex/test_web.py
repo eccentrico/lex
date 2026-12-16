@@ -34,8 +34,59 @@ def test_web_search_pins_backend_away_from_auto_fanout(monkeypatch):
     """ddgs defaults to backend="auto", which tries its whole engine pool
     (10+ sequential requests) per call — regression guard for that."""
     _search(monkeypatch)
-    assert FakeDDGS.last_kwargs["backend"] == web._BACKEND
+    assert FakeDDGS.last_kwargs["backend"] == web._BACKENDS[0]
     assert FakeDDGS.last_kwargs["backend"] != "auto"
+
+
+class ScriptedDDGS:
+    """Answers per backend: a list is results, an Exception is raised."""
+    def __init__(self, by_backend):
+        self.by_backend, self.tried = by_backend, []
+
+    def text(self, q, max_results=5, timelimit=None, backend=None):
+        self.tried.append(backend)
+        answer = self.by_backend[backend]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+GOOD = [{"title": "t", "href": "https://www.livemint.com/a", "body": "b"}]
+
+
+def _scripted(monkeypatch, by_backend):
+    fake = ScriptedDDGS(by_backend)
+    monkeypatch.setattr(web, "_ddgs", lambda: fake)
+    return fake, json.loads(web.handle_web_search({"query": "nifty"}))
+
+
+def test_search_falls_back_to_auto_when_pinned_engines_return_nothing(monkeypatch):
+    fake, out = _scripted(monkeypatch, {web._BACKENDS[0]: [],
+                                        "auto": GOOD})
+    assert out["success"] and fake.tried == list(web._BACKENDS)
+    assert out["data"][0]["domain"] == "livemint.com"
+
+
+def test_search_falls_back_when_the_pinned_engines_raise(monkeypatch):
+    fake, out = _scripted(monkeypatch, {web._BACKENDS[0]: RuntimeError("No results found."),
+                                        "auto": GOOD})
+    assert out["success"] and fake.tried == list(web._BACKENDS)
+
+
+def test_search_does_not_touch_the_fallback_when_the_first_backend_answers(monkeypatch):
+    fake, out = _scripted(monkeypatch, {web._BACKENDS[0]: GOOD, "auto": RuntimeError("unused")})
+    assert out["success"] and fake.tried == [web._BACKENDS[0]]
+
+
+def test_search_reports_failure_when_every_backend_is_empty(monkeypatch):
+    fake, out = _scripted(monkeypatch, {web._BACKENDS[0]: [], "auto": []})
+    assert not out["success"] and "No results" in out["error"]
+
+
+def test_results_without_a_real_url_are_dropped(monkeypatch):
+    junk = [{"title": "x", "href": "/go/v1/abc"}, {"title": "y", "href": ""}] + GOOD
+    _, out = _scripted(monkeypatch, {web._BACKENDS[0]: junk, "auto": []})
+    assert [r["domain"] for r in out["data"]] == ["livemint.com"]
 
 
 @pytest.mark.parametrize("url,tier", [

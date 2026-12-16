@@ -159,26 +159,43 @@ def rank_results(results: list) -> list:
 
 
 # ddgs defaults to backend="auto", which fans a single query out across its
-# whole engine pool (wikipedia/grokipedia first, then google/yahoo/startpage/
-# duckduckgo/yandex/brave/mojeek/...) hunting for max_results — 8-12 sequential
-# HTTP round trips and 10-20s for one call. Pinning to a couple of real search
-# engines skips that cascade; duckduckgo first (what the tool advertises),
-# google as a fallback if it's rate-limited.
-_BACKEND = "duckduckgo,google"
+# whole engine pool hunting for max_results — 8-12 sequential round trips and
+# 10-20s a call — so we pin a couple of real engines first and only fall back
+# to "auto" if they return nothing. Which engines answer depends on where we
+# run: from this server's datacenter address duckduckgo and google return
+# nothing at all (and a failing engine in a list sinks the whole list), while
+# bing and yandex answer in 1-2s. Re-test with a benchmark before reordering.
+_BACKENDS = ("bing,yandex", "auto")
+
+
+def _search(query: str, n: int, limit):
+    """First backend that yields results wins; raises the last error if none do."""
+    last: Exception = RuntimeError("no search backend configured")
+    for backend in _BACKENDS:
+        try:
+            kwargs = {"max_results": n, "backend": backend}
+            if limit:
+                kwargs["timelimit"] = limit
+            try:
+                raw = _ddgs().text(query, **kwargs)
+            except TypeError:  # older ddgs without timelimit/backend kwargs
+                logger.warning("ddgs rejected timelimit/backend kwarg; retrying without it")
+                raw = _ddgs().text(query, max_results=n)
+            raw = [r for r in raw or [] if isinstance(r, dict)
+                   and str(r.get("href") or r.get("url") or "").startswith(("http://", "https://"))]
+            if raw:
+                return raw
+            last = RuntimeError("No results found.")
+        except Exception as e:
+            last = e
+        logger.warning("web_search backend %r gave nothing for %r: %s", backend, query, last)
+    raise last
 
 
 def handle_web_search(args: dict) -> str:
     try:
         n = int(args.get("limit", 5))
-        limit = _time_limit(args.get("days"))
-        query = args["query"]
-        try:
-            raw = _ddgs().text(query, max_results=n, timelimit=limit, backend=_BACKEND) if limit \
-                else _ddgs().text(query, max_results=n, backend=_BACKEND)
-        except TypeError:  # older ddgs without timelimit/backend kwargs
-            logger.warning("ddgs rejected timelimit/backend kwarg; retrying without it")
-            raw = _ddgs().text(query, max_results=n)
-        return _envelope(rank_results(raw))
+        return _envelope(rank_results(_search(args["query"], n, _time_limit(args.get("days")))))
     except Exception as e:
         return _err(e)
 
