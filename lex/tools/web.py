@@ -160,12 +160,14 @@ def rank_results(results: list) -> list:
 
 # ddgs defaults to backend="auto", which fans a single query out across its
 # whole engine pool hunting for max_results — 8-12 sequential round trips and
-# 10-20s a call — so we pin a couple of real engines first and only fall back
-# to "auto" if they return nothing. Which engines answer depends on where we
-# run: from this server's datacenter address duckduckgo and google return
-# nothing at all (and a failing engine in a list sinks the whole list), while
-# bing and yandex answer in 1-2s. Re-test with a benchmark before reordering.
-_BACKENDS = ("bing,yandex", "auto")
+# 10-20s a call — so we pin one real engine first and only fall back to "auto"
+# if it returns nothing. Which engines answer depends on where we run: from
+# this server's datacenter address duckduckgo, google, startpage, mojeek and
+# yahoo return nothing, brave returns relative redirect paths, and yandex
+# answers in 1-2s. (ddgs 9.14.4 has no "bing" engine: an unknown name is
+# ignored with a warning, and a list of only unknown names silently becomes
+# "auto".) Re-benchmark before changing this.
+_BACKENDS = ("yandex", "auto")
 
 
 def _search(query: str, n: int, limit):
