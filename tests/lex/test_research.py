@@ -132,3 +132,59 @@ def test_handler_envelopes_success_and_failure(passes, synth, monkeypatch):
     monkeypatch.setattr("lex.delegate.run_pass",
                         lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no key")))
     assert not json.loads(research.handle_deep_research({"symbol": "TCS"}))["success"]
+
+
+# --- truncated / unparseable synthesis: one tighter retry --------------------
+
+def _scripted_agent(monkeypatch, replies):
+    calls = []
+
+    def fake_run(client, model, messages, tools, **kw):
+        calls.append({"messages": list(messages), "tools": tools, **kw})
+        return replies[len(calls) - 1]
+
+    monkeypatch.setattr("lex.agent.run", fake_run)
+    monkeypatch.setattr("lex.llm.make_client", lambda: object())
+    monkeypatch.setattr("lex.llm.default_model", lambda: "m")
+    return calls
+
+
+def test_synthesis_ceiling_fits_a_full_report():
+    # a real report is ~9k completion tokens (plus reasoning); 6000 cut it off every time
+    assert research._SYNTHESIS_MAX_TOKENS >= 12000
+
+
+def test_truncated_synthesis_is_retried_once_and_the_retry_is_used(monkeypatch):
+    cut = _SYNTH[: len(_SYNTH) // 2]              # cut off mid-object: no closing brace
+    calls = _scripted_agent(monkeypatch, [cut, _SYNTH])
+    sections = research._synthesize("TCS", "", "", {"facts": "F", "bear": "B"})
+    assert len(calls) == 2
+    assert sections["verdict"]["stance"] == "neutral" and "_raw" not in sections
+    assert calls[1]["messages"][-1]["content"] == research._JSON_RETRY
+    assert calls[1]["messages"][:-1] == calls[0]["messages"]       # same evidence, one extra note
+    assert all(c["tools"] == {} and c["max_tokens"] == research._SYNTHESIS_MAX_TOKENS
+               for c in calls)
+
+
+def test_good_synthesis_is_not_retried(monkeypatch):
+    calls = _scripted_agent(monkeypatch, [_SYNTH])
+    research._synthesize("TCS", "", "", {"facts": "F"})
+    assert len(calls) == 1
+
+
+def test_if_the_retry_also_fails_the_first_text_is_kept_as_raw(monkeypatch):
+    first, second = "{ truncated", "still not json"
+    calls = _scripted_agent(monkeypatch, [first, second])
+    sections = research._synthesize("TCS", "", "", {"facts": "F"})
+    assert len(calls) == 2 and sections["_raw"] == first
+    assert sections["verdict"] == {}
+
+
+def test_fund_synthesis_gets_the_same_retry(monkeypatch):
+    from lex import fund_research
+    good = json.dumps({**{k: "x" for k in fund_research.SECTIONS if k != "verdict"},
+                       "verdict": {"stance": "neutral", "confidence": "low", "drivers": [],
+                                   "what_would_change_my_mind": [], "summary": "s"}})
+    calls = _scripted_agent(monkeypatch, ["{cut off", good])
+    sections = fund_research._synthesize("119551", "", "", {"facts": "F"})
+    assert len(calls) == 2 and sections["verdict"]["summary"] == "s"

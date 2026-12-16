@@ -84,3 +84,39 @@ def test_run_pass_default_tool_set_is_unchanged(monkeypatch):
 
     delegate.run_pass("Research INFY", "bear")
     assert seen["tools"] == set(delegate.RESEARCH_TOOL_NAMES)
+
+
+# --- empty / cut-off passes ---------------------------------------------------
+
+def _pass_agent(monkeypatch, replies):
+    calls = []
+
+    def fake_run(client, model, messages, tools, **kw):
+        calls.append(kw)
+        return replies[len(calls) - 1]
+
+    monkeypatch.setattr("lex.agent.run", fake_run)
+    monkeypatch.setattr("lex.llm.make_client", lambda: object())
+    monkeypatch.setattr("lex.llm.default_model", lambda: "m")
+    return calls
+
+
+def test_pass_ceiling_leaves_room_for_reasoning_plus_the_report():
+    assert delegate._PASS_MAX_TOKENS >= 16000
+
+
+def test_an_empty_pass_is_retried_once(monkeypatch):
+    calls = _pass_agent(monkeypatch, ["   ", "the report"])
+    assert delegate.run_pass("brief", "bear") == "the report"
+    assert len(calls) == 2
+
+
+def test_a_pass_that_stays_empty_says_so_instead_of_returning_blank(monkeypatch):
+    calls = _pass_agent(monkeypatch, ["", ""])
+    out = delegate.run_pass("brief", "bear")
+    assert len(calls) == 2 and "bear pass returned no output" in out and "unknown" in out
+
+
+def test_a_normal_pass_is_not_retried(monkeypatch):
+    calls = _pass_agent(monkeypatch, ["facts"])
+    assert delegate.run_pass("brief", "facts") == "facts" and len(calls) == 1

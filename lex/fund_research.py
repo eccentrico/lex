@@ -74,13 +74,9 @@ def _pass_brief(stage: str, scheme_code: str, brief: str, context: str,
     return "\n\n".join(parts)
 
 
-# Mirrors lex.research._SYNTHESIS_MAX_TOKENS — bounds worst-case completion
-# time for a call with no other feedback while it runs.
-_SYNTHESIS_MAX_TOKENS = 6000
-
-
 def _synthesize(scheme_code: str, brief: str, context: str, passes: dict) -> dict:
-    from lex import agent, llm, prompt
+    from lex import prompt
+    from lex.research import complete_json   # shared ceiling + one tighter retry
     body = "\n\n".join(f"### {k.upper()} PASS\n{v}" for k, v in passes.items())
     user = f"Scheme code: {scheme_code} (AMFI). {prompt.today_line()}"
     if brief:
@@ -89,9 +85,7 @@ def _synthesize(scheme_code: str, brief: str, context: str, passes: dict) -> dic
         user += f"\n{context}"
     messages = [{"role": "system", "content": prompt.FUND_SYNTHESIS_PROMPT},
                 {"role": "user", "content": f"{user}\n\n{body}"}]
-    text = agent.run(llm.make_client(), llm.default_model(), messages, {},
-                     max_tokens=_SYNTHESIS_MAX_TOKENS)
-    return _parse_sections(text)
+    return _parse_sections(complete_json(messages))
 
 
 def _parse_sections(text: str) -> dict:

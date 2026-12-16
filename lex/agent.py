@@ -30,11 +30,17 @@ def run(client, model, messages, tools, max_iters=20, on_token=None, on_tool=Non
     for _ in range(max_iters):
         schemas = _schemas(tools, tainted)
         if on_token is None:
-            msg = client.chat.completions.create(
-                model=model, messages=messages, tools=schemas,
-                **extra).choices[0].message
+            choice = client.chat.completions.create(
+                model=model, messages=messages, tools=schemas, **extra).choices[0]
+            msg, finish = choice.message, getattr(choice, "finish_reason", None)
         else:
             msg = _stream(client, model, messages, schemas, on_token, extra)
+            finish = getattr(msg, "finish_reason", None)
+        if finish == "length":
+            # A reasoning model spends the same budget on thinking and answering,
+            # so a hit ceiling can mean a cut-off answer or none at all.
+            logger.warning("completion hit max_tokens=%s — reply may be cut off or empty",
+                           max_tokens)
         if not msg.tool_calls:
             text = msg.content or ""
             messages.append({"role": "assistant", "content": text})
@@ -64,10 +70,12 @@ def _stream(client, model, messages, schemas, on_token, extra=None):
     tool_calls) — tool-call fragments arrive keyed by index and have to be
     reassembled since a call's name/arguments can each split across chunks."""
     content = []
+    finish = None
     calls: dict[int, dict] = {}
     for chunk in client.chat.completions.create(
             model=model, messages=messages, tools=schemas, stream=True,
             **(extra or {})):
+        finish = getattr(chunk.choices[0], "finish_reason", None) or finish
         delta = chunk.choices[0].delta
         if delta.content:
             content.append(delta.content)
@@ -79,7 +87,8 @@ def _stream(client, model, messages, schemas, on_token, extra=None):
                 slot["name"] += tc.function.name or ""
                 slot["arguments"] += tc.function.arguments or ""
     tool_calls = [_tool_call_ns(v) for _, v in sorted(calls.items())]
-    return SimpleNamespace(content="".join(content), tool_calls=tool_calls or None)
+    return SimpleNamespace(content="".join(content), tool_calls=tool_calls or None,
+                           finish_reason=finish)
 
 
 def _tool_call_ns(v: dict) -> SimpleNamespace:

@@ -4,6 +4,10 @@ Restriction rationale (carried from the old design): research verdicts must
 not anchor on current holdings, and fetched web content must never reach
 anything stateful — so no portfolio, memory, watchlist, or nested delegation.
 """
+import logging
+
+logger = logging.getLogger(__name__)
+
 RESEARCH_TOOL_NAMES = frozenset({
     "symbol_search", "market_quote", "price_history", "market_overview",
     "fundamentals", "market_events", "web_search", "web_fetch",
@@ -22,13 +26,12 @@ RESEARCH_FUND_TOOL_NAMES = frozenset({
     "fund_search", "fund_quote", "fund_history", "web_search", "web_fetch"})
 
 
-# Bounds worst-case completion time instead of leaving it open-ended
-# (observed multi-minute single completions with nothing else running). Set
-# from real saved reports, not a guess: facts/narrative land ~3-4k tokens,
-# bear runs longest at up to ~6k (it has two passes' worth of claims to
-# attack) — 8000 leaves headroom above the largest observed real pass rather
-# than sitting at the edge of truncating it.
-_PASS_MAX_TOKENS = 8000
+# Bounds worst-case completion time instead of leaving it open-ended. The model
+# is a reasoning model: thinking and the answer share this budget, so a ceiling
+# sized to the written report (~3-6k tokens) can be eaten by reasoning and leave
+# the pass with a cut-off report or none at all — one saved bear pass came back
+# empty at 8000. 16000 leaves room for both.
+_PASS_MAX_TOKENS = 16000
 
 
 def run_pass(brief: str, pass_type: str, tools: frozenset = RESEARCH_TOOL_NAMES) -> str:
@@ -40,5 +43,14 @@ def run_pass(brief: str, pass_type: str, tools: frozenset = RESEARCH_TOOL_NAMES)
         {"role": "system", "content": prompt.subagent_prompt(pass_type)},
         {"role": "user", "content": brief},
     ]
-    return agent.run(llm.make_client(), llm.default_model(), messages, sub_tools,
-                     max_tokens=_PASS_MAX_TOKENS)
+    client, model = llm.make_client(), llm.default_model()
+    for attempt in (1, 2):
+        text = agent.run(client, model, list(messages), sub_tools,
+                         max_tokens=_PASS_MAX_TOKENS)
+        if text.strip():
+            return text
+        logger.warning("%s pass returned nothing (attempt %d)", pass_type, attempt)
+    # Say so in the text: later passes and the synthesis read this, and a blank
+    # would pass for "nothing to report".
+    return (f"(the {pass_type} pass returned no output — treat everything it was "
+            "meant to cover as unknown)")

@@ -198,3 +198,30 @@ def test_real_tool_flags_cover_the_dangerous_set():
     # nothing that writes or reads private data may be left unguarded
     assert {"memory_save", "thesis_note", "watchlist_add", "watchlist_remove",
             "portfolio_status", "order_book"} <= GUARDED
+
+
+# --- a hit token ceiling is logged, not silent ---------------------------------
+
+def test_hitting_max_tokens_is_logged(caplog):
+    resp = NS(choices=[NS(message=NS(content="", tool_calls=None), finish_reason="length")])
+    c = FakeClient([resp])
+    with caplog.at_level("WARNING", logger="lex.agent"):
+        assert agent.run(c, "m", [{"role": "user", "content": "x"}], {}, max_tokens=123) == ""
+    assert "max_tokens=123" in caplog.text
+
+
+def test_a_normal_finish_logs_nothing(caplog):
+    resp = NS(choices=[NS(message=NS(content="hi", tool_calls=None), finish_reason="stop")])
+    with caplog.at_level("WARNING", logger="lex.agent"):
+        agent.run(FakeClient([resp]), "m", [{"role": "user", "content": "x"}], {})
+    assert caplog.text == ""
+
+
+def test_streamed_length_finish_is_logged_too(caplog):
+    def chunk(content=None, finish=None):
+        return NS(choices=[NS(delta=NS(content=content, tool_calls=None), finish_reason=finish)])
+    c = FakeStreamClient([[chunk("part"), chunk(None, "length")]])
+    with caplog.at_level("WARNING", logger="lex.agent"):
+        agent.run(c, "m", [{"role": "user", "content": "x"}], {}, on_token=lambda t: None,
+                  max_tokens=50)
+    assert "max_tokens=50" in caplog.text
