@@ -74,14 +74,34 @@ def _pass_brief(stage: str, symbol: str, brief: str, context: str,
     return "\n\n".join(parts)
 
 
-# Bounds the synthesis completion. Real saved reports run ~800-1300 tokens
-# for this call (well under the passes it's condensing) — 6000 is a firm
-# ceiling with generous headroom, not a value truncation has to respect.
-_SYNTHESIS_MAX_TOKENS = 6000
+# Bounds the synthesis completion. Replaying a saved report's passes through the
+# real model showed the full JSON is ~9k tokens and the model spends more on
+# reasoning besides; at 6000 the reply was cut off mid-string every time, which
+# is not valid JSON, so the report fell back to raw text. 16000 fits it.
+_SYNTHESIS_MAX_TOKENS = 16000
+
+_JSON_RETRY = ("Your previous reply was cut off or was not a single valid JSON object. "
+               "Reply again with ONLY the JSON object, and keep every markdown section "
+               "to about 150 words so the whole object fits.")
+
+
+def complete_json(messages: list) -> str:
+    """Run a no-tool synthesis call; if the reply holds no parseable JSON object,
+    ask once more, tighter. Returns the better text — the caller parses it."""
+    from lex import agent, llm
+    client, model = llm.make_client(), llm.default_model()
+    text = agent.run(client, model, list(messages), {}, max_tokens=_SYNTHESIS_MAX_TOKENS)
+    if _json_object(text) is not None:
+        return text
+    logger.warning("synthesis reply was not parseable JSON (%d chars) — retrying once",
+                   len(text))
+    retry = agent.run(client, model, list(messages) + [{"role": "user", "content": _JSON_RETRY}],
+                      {}, max_tokens=_SYNTHESIS_MAX_TOKENS)
+    return retry if _json_object(retry) is not None else text
 
 
 def _synthesize(symbol: str, brief: str, context: str, passes: dict) -> dict:
-    from lex import agent, llm, prompt
+    from lex import prompt
     body = "\n\n".join(f"### {k.upper()} PASS\n{v}" for k, v in passes.items())
     user = f"Symbol: {symbol} (NSE). {prompt.today_line()}"
     if brief:
@@ -92,9 +112,7 @@ def _synthesize(symbol: str, brief: str, context: str, passes: dict) -> dict:
                 {"role": "user", "content": f"{user}\n\n{body}"}]
     # no tools: everything this call needs is already in the passes above, and a
     # synthesis that goes fetching is a synthesis that skipped reading them.
-    text = agent.run(llm.make_client(), llm.default_model(), messages, {},
-                     max_tokens=_SYNTHESIS_MAX_TOKENS)
-    return _parse_sections(text)
+    return _parse_sections(complete_json(messages))
 
 
 def _parse_sections(text: str) -> dict:

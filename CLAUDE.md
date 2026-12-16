@@ -76,6 +76,7 @@ lex/
   delegate.py      # nested agent.run() over a restricted tool set (research subagents)
   research.py      # deep_research: facts -> narrative -> bear passes -> parent synthesis
   reports.py       # saved reports under ~/.lex/research/<SYMBOL>/ + brief/full renderers
+  charts.py        # chart PNGs for the phone (matplotlib, optional `charts` extra)
   quality.py       # structural score for a finished report; findings go to lex.log
   tools/
     __init__.py    # TOOLS = {name: {"schema": ..., "handler": ...}} -- plain dict, no registry
@@ -155,10 +156,15 @@ non-text); Lex owns the conversation and persists one phone session across
 restarts (`~/.lex/imessage_session`).
 
 There are no slash commands on the phone: every message is plain text to the
-model (the terminal REPL keeps its own). Two tools exist only on this channel
+model (the terminal REPL keeps its own). Three tools exist only on this channel
 and act on per-turn state: `react` (a tapback on the user's message, applied by
-the bridge) and `new_conversation` (the old `/new`; the session switches after
-the reply). Saved reports come from `research_history`/`research_get`.
+the bridge), `new_conversation` (the old `/new`; the session switches after the
+reply) and `chart` (renders a PNG with `lex/charts.py`; the reply line carries
+`"images": [<bare file names>]` and the bridge sends them after the text, only
+from `~/.lex/charts`, then deletes them). Charts are built from data the tool
+fetches itself, never numbers the model supplies. Needs
+`pip install -e ".[charts]"`. Saved reports come from
+`research_history`/`research_get`.
 
 `PHONE_TOOL_NAMES` in `lex/imessage.py` is the phone's tool set: market data,
 research, read-only watchlist status. Portfolio, order book, thesis notes,

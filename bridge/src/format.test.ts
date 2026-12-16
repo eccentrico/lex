@@ -1,6 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mask, normalizeSender, parseAllowlist, splitText, tapbackEmoji } from "./format.ts";
+import {
+  chartPath,
+  imageNames,
+  mask,
+  normalizeSender,
+  parseAllowlist,
+  splitText,
+  tapbackEmoji,
+} from "./format.ts";
 
 test("short text is one part", () => {
   assert.deepEqual(splitText("hello"), ["hello"]);
@@ -44,4 +52,20 @@ test("tapback names map to iMessage's native emoji, anything else to nothing", (
   for (const bad of ["thumbs", "", "constructor", "__proto__", undefined, null, 5]) {
     assert.equal(tapbackEmoji(bad), undefined);
   }
+});
+
+test("chart names resolve inside the charts dir; anything else resolves to nothing", () => {
+  assert.equal(chartPath("/c", "ITC-0123456789.png"), "/c/ITC-0123456789.png");
+  assert.equal(chartPath("/c", "M_M-abcdef0123.png"), "/c/M_M-abcdef0123.png");
+  for (const bad of [
+    "../ITC-0123456789.png", "/etc/passwd", "a/b-0123456789.png", "ITC-0123456789.png/..",
+    "ITC-0123456789.PNG", "ITC-0123456789.png\n", "ITC-xyz.png", "", ".png", undefined, null, 7, {},
+  ]) {
+    assert.equal(chartPath("/c", bad), undefined, String(bad));
+  }
+});
+
+test("image lists keep strings only and at most three", () => {
+  assert.deepEqual(imageNames(["a", 1, "b", null, "c", "d"]), ["a", "b", "c"]);
+  for (const bad of ["a.png", undefined, null, 5, { 0: "a" }]) assert.deepEqual(imageNames(bad), []);
 });

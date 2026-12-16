@@ -220,3 +220,70 @@ def test_new_conversation_is_phone_only_and_takes_no_arguments():
     assert "new_conversation" not in TOOLS
     tool = imessage.conversation_tool(imessage.State(session=None))["new_conversation"]
     assert tool["schema"]["parameters"]["properties"] == {}
+
+
+# --- charts (phone-only tool; images ride along with the reply) ----------------
+
+def _fake_render(monkeypatch, files):
+    made = iter(files)
+    monkeypatch.setattr(imessage.charts, "render_price", lambda symbol, days=365: {
+        "file": next(made), "summary": {"symbol": symbol, "change_pct": 4.2}})
+
+
+def test_chart_tool_is_phone_only_and_not_a_research_tool():
+    from lex import delegate
+    assert "chart" not in TOOLS and "chart" not in imessage.PHONE_TOOL_NAMES
+    assert "chart" not in delegate.RESEARCH_TOOL_NAMES
+    assert "chart" in imessage.phone_only_tools(imessage.State(session=None))
+
+
+def test_chart_tool_queues_the_file_and_returns_the_numbers(monkeypatch):
+    _fake_render(monkeypatch, ["ITC-1.png"])
+    state = imessage.State(session=None)
+    out = json.loads(imessage.chart_tool(state)["chart"]["handler"](
+        {"kind": "price", "symbol": "ITC", "days": 90}))
+    assert out["success"] and state.images == ["ITC-1.png"]
+    assert out["data"]["change_pct"] == 4.2 and out["data"]["queued"]
+
+
+def test_chart_tool_caps_images_per_reply_and_rejects_unknown_kinds(monkeypatch):
+    _fake_render(monkeypatch, [f"f{i}.png" for i in range(5)])
+    state = imessage.State(session=None)
+    handler = imessage.chart_tool(state)["chart"]["handler"]
+    for _ in range(imessage.MAX_IMAGES):
+        assert json.loads(handler({"kind": "price", "symbol": "ITC"}))["success"]
+    over = json.loads(handler({"kind": "price", "symbol": "ITC"}))
+    assert not over["success"] and len(state.images) == imessage.MAX_IMAGES
+    assert not json.loads(handler({"kind": "pie", "symbol": "ITC"}))["success"]
+
+
+def test_chart_tool_reports_failures_to_the_model_without_queueing(monkeypatch):
+    def refuse(symbol, days=365):
+        raise imessage.charts.ChartError("no price history for ZZZ")
+    monkeypatch.setattr(imessage.charts, "render_price", refuse)
+    state = imessage.State(session=None)
+    out = json.loads(imessage.chart_tool(state)["chart"]["handler"]({"kind": "price", "symbol": "ZZZ"}))
+    assert not out["success"] and "no price history" in out["error"] and state.images == []
+
+
+def test_serve_sends_chart_file_names_then_clears_them(lex_home_tmp, monkeypatch):
+    _fake_render(monkeypatch, ["ITC-1.png"])
+    state = imessage.open_state()
+    out = io.StringIO()
+    imessage.serve(CallingClient("chart", {"kind": "price", "symbol": "ITC"}, reply="Up 4%."),
+                   "m", state, _phone_tools(state),
+                   io.StringIO(json.dumps({"id": "a", "text": "show ITC"}) + "\n"), out)
+    assert json.loads(out.getvalue()) == {"id": "a", "text": "Up 4%.", "images": ["ITC-1.png"]}
+    out2 = io.StringIO()
+    imessage.serve(FakeClient("Sure"), "m", state, _phone_tools(state),
+                   io.StringIO(json.dumps({"id": "b", "text": "and now?"}) + "\n"), out2)
+    assert json.loads(out2.getvalue()) == {"id": "b", "text": "Sure"}
+
+
+def test_a_failed_turn_never_carries_images(lex_home_tmp):
+    state = imessage.open_state()
+    state.images = ["stale.png"]
+    out = io.StringIO()
+    imessage.serve(FakeClient(fail=True), "m", state, _phone_tools(state),
+                   io.StringIO(json.dumps({"id": "a", "text": "hi"}) + "\n"), out)
+    assert "images" not in json.loads(out.getvalue())

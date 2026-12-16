@@ -8,7 +8,7 @@ const make = (timeout = 5000) => new LexProcess("python3", [FAKE], process.cwd()
 
 test("round trip, ignoring non-protocol stdout", async () => {
   const lex = make();
-  assert.deepEqual(await lex.ask("1", "hi"), { text: "re: hi", react: undefined });
+  assert.deepEqual(await lex.ask("1", "hi"), { text: "re: hi", react: undefined, images: [] });
   assert.equal((await lex.ask("2", "again")).text, "re: again");
   lex.stop();
 });
@@ -29,6 +29,16 @@ test("a hang times out and the next ask gets a fresh process", async () => {
 
 test("a tapback chosen by Lex travels with the reply", async () => {
   const lex = make();
-  assert.deepEqual(await lex.ask("1", "react:like"), { text: "re: react:like", react: "like" });
+  assert.deepEqual(await lex.ask("1", "react:like"), { text: "re: react:like", react: "like", images: [] });
+  lex.stop();
+});
+
+test("chart file names travel with the reply, capped, strings only", async () => {
+  const lex = make();
+  const one = await lex.ask("1", "images:ITC-0123456789.png");
+  assert.deepEqual(one.images, ["ITC-0123456789.png"]);
+  const many = await lex.ask("2", "images:a-0123456789.png,b-0123456789.png,c-0123456789.png,d-0123456789.png");
+  assert.equal(many.images.length, 3);
+  assert.deepEqual((await lex.ask("3", "images-junk")).images, []); // not a list: ignored
   lex.stop();
 });

@@ -49,6 +49,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+charts = [
+  # Chart images sent over iMessage (lex/charts.py). Optional so a plain
+  # install stays light; the chart tool says so if it is missing.
+  "matplotlib==3.11.2",
+]
 dev = [
   # Test runner (tests/, tests/conftest.py).
   "pytest==9.0.2",
