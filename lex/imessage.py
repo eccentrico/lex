@@ -34,7 +34,7 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from lex import chart_data, charts, chat, llm, sessions
+from lex import chart_data, chart_technical, charts, chat, indicators, llm, sessions
 from lex.paths import lex_home
 from lex.tools.common import _err, _ok
 
@@ -116,13 +116,15 @@ def chart_tool(state: State) -> dict:
     """The phone-only `chart` tool: renders an image the bridge sends with the reply."""
     def handler(args: dict, **kwargs) -> str:
         kind = str(args.get("kind", "")).strip().lower()
-        if kind not in ("price", "line", "bar"):
-            return _err("kind must be one of: price, line, bar")
+        if kind not in ("price", "line", "bar", "technical"):
+            return _err("kind must be one of: price, line, bar, technical")
         if len(state.images) >= MAX_IMAGES:
             return _err(f"at most {MAX_IMAGES} charts per reply")
         try:
             if kind == "price":
                 made = charts.render_price(args.get("symbol", ""), args.get("days", 365))
+            elif kind == "technical":
+                made = chart_technical.render_technical(args)
             else:
                 made = charts.render_spec(args)
         except charts.ChartError as e:
@@ -144,6 +146,13 @@ def chart_tool(state: State) -> dict:
                 "and returns the key figures, which you must state in words. One unit per chart.\n"
                 "kind=price: one stock or index, closing price with 50/200-day averages "
                 "(symbol, days 30-1825, default 365).\n"
+                "kind=technical: one stock or index with technical indicators you name: overlays on "
+                "the price (Bollinger bands, EMA/SMA, Keltner, Ichimoku, SuperTrend, VWAP...) and "
+                "panels under it (RSI, MACD, Stochastic, ADX, volume/OBV...); at most 3 overlays and "
+                "2 panels. Give days, or start (and optional end) as YYYY-MM-DD. The tool computes "
+                "every indicator and returns the readings: never calculate an indicator yourself. "
+                "If unsure of a name or its parameters, call chart_catalog first. Readings describe "
+                "the past; they are not buy or sell signals.\n"
                 "kind=line: 2-4 series on one chart. Price series (source=price, e.g. ITC vs "
                 "RELIANCE vs NIFTY 50) are rebased to 100 so they compare as returns; or "
                 "reported-figure series over time.\n"
@@ -154,11 +163,22 @@ def chart_tool(state: State) -> dict:
                 "Figures are consolidated, from Screener; mixing units or mixing prices with "
                 "reported figures is refused."),
             "parameters": {"type": "object", "properties": {
-                "kind": {"type": "string", "enum": ["price", "line", "bar"]},
-                "symbol": {"type": "string", "description": "kind=price only: NSE symbol, e.g. ITC"},
+                "kind": {"type": "string", "enum": ["price", "line", "bar", "technical"]},
+                "symbol": {"type": "string",
+                           "description": "kind=price or technical: NSE symbol or index, e.g. ITC"},
                 "days": {"type": "integer", "minimum": charts.MAX_POINTS_DAYS[0],
                          "maximum": charts.MAX_POINTS_DAYS[1],
-                         "description": "window for price charts and price series"},
+                         "description": "window for price, technical and price-series charts"},
+                "start": {"type": "string", "description": "kind=technical: first day, YYYY-MM-DD"},
+                "end": {"type": "string", "description": "kind=technical: last day, default today"},
+                "indicators": {"type": "array", "minItems": 1, "maxItems": chart_technical.MAX_INDICATORS,
+                               "description": "kind=technical: what to draw",
+                               "items": {"type": "object", "properties": {
+                                   "name": {"type": "string",
+                                            "description": "e.g. BBANDS, RSI, MACD, EMA, STOCH, ADX"},
+                                   "params": {"type": "object",
+                                              "description": "optional, e.g. {\"period\": 20}"}},
+                                   "required": ["name"]}},
                 "series": {"type": "array", "minItems": 1, "maxItems": 4,
                            "description": "kind=line or bar: what to plot",
                            "items": {"type": "object", "properties": {
@@ -175,9 +195,36 @@ def chart_tool(state: State) -> dict:
         "handler": handler}}
 
 
+def catalog_tool() -> dict:
+    """The phone-only `chart_catalog` tool: look up indicators for the chart tool. Read-only."""
+    def handler(args: dict, **kwargs) -> str:
+        try:
+            found = indicators.search(str(args.get("query", "")))
+        except charts.ChartError as e:
+            return _err(str(e))
+        return _ok({
+            "matches": [{"name": s.name, "title": s.title, "group": s.group,
+                         "drawn": "on the price" if s.placement == "overlay" else "in a panel under it",
+                         "parameters": s.params, "outputs": [o.name for o in s.outputs]} for s in found],
+            "note": ("pass name and optional params to chart(kind=technical). Parameter words like "
+                     "period, window or length work; for BBANDS, std sets the band width; matype takes "
+                     "sma, ema, wma... An empty result means we don't offer it: say so, and offer the "
+                     "nearest one.")})
+    return {"chart_catalog": {
+        "schema": {
+            "name": "chart_catalog",
+            "description": ("Search the technical indicators the chart tool can draw (about 150, "
+                            "from TA-Lib): by name, alias or idea, e.g. 'bollinger', 'momentum', "
+                            "'channel', 'volume'. Returns each one's exact name, parameters with "
+                            "defaults and where it is drawn. An empty query lists the common ones."),
+            "parameters": {"type": "object", "properties": {"query": {"type": "string"}}},
+        },
+        "handler": handler}}
+
+
 def phone_only_tools(state: State) -> dict:
     """Tools that exist only on this channel and act on its per-turn state."""
-    return {**reaction_tool(state), **conversation_tool(state), **chart_tool(state)}
+    return {**reaction_tool(state), **conversation_tool(state), **chart_tool(state), **catalog_tool()}
 
 
 def plain(text: str) -> str:

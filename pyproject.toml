@@ -53,6 +53,9 @@ charts = [
   # Chart images sent over iMessage (lex/charts.py). Optional so a plain
   # install stays light; the chart tool says so if it is missing.
   "matplotlib==3.11.2",
+  # Technical indicators for those charts (lex/indicators.py builds its catalog
+  # from the library's own metadata). Prebuilt wheels, no compiler needed.
+  "TA-Lib==0.8.4",
 ]
 dev = [
   # Test runner (tests/, tests/conftest.py).

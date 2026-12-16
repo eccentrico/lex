@@ -303,7 +303,7 @@ def test_chart_tool_routes_line_and_bar_to_the_spec_renderer(monkeypatch):
 def test_chart_tool_schema_lists_the_kinds_and_metrics_the_model_may_use():
     schema = imessage.chart_tool(imessage.State(session=None))["chart"]["schema"]
     props = schema["parameters"]["properties"]
-    assert props["kind"]["enum"] == ["price", "line", "bar"]
+    assert props["kind"]["enum"] == ["price", "line", "bar", "technical"]
     item = props["series"]["items"]["properties"]
     assert item["source"]["enum"] == ["price", "fundamental"]
     assert set(item["metric"]["enum"]) == set(imessage.chart_data.METRICS)
@@ -317,3 +317,35 @@ def test_chart_refusals_reach_the_model_as_advice(monkeypatch):
     state = imessage.State(session=None)
     out = json.loads(imessage.chart_tool(state)["chart"]["handler"]({"kind": "line", "series": []}))
     assert not out["success"] and "one unit per chart" in out["error"] and state.images == []
+
+
+def test_chart_tool_routes_technical_charts_and_the_catalog_is_phone_only(monkeypatch):
+    from lex import delegate
+    seen = []
+    monkeypatch.setattr(imessage.chart_technical, "render_technical", lambda args: seen.append(args) or {
+        "file": "ITC_BBANDS-0123456789.png", "summary": {"symbol": args["symbol"], "note": "not signals"}})
+    state = imessage.State(session=None)
+    spec = {"kind": "technical", "symbol": "ITC", "days": 90, "indicators": ["bollinger"]}
+    out = json.loads(imessage.chart_tool(state)["chart"]["handler"](spec))
+    assert out["success"] and seen == [spec] and state.images == ["ITC_BBANDS-0123456789.png"]
+    assert "chart_catalog" not in TOOLS and "chart_catalog" not in imessage.PHONE_TOOL_NAMES
+    assert "chart_catalog" not in delegate.RESEARCH_TOOL_NAMES
+    assert "chart_catalog" in imessage.phone_only_tools(state)
+
+
+def test_chart_schema_tells_the_model_to_use_the_catalog_and_never_calculate():
+    schema = imessage.chart_tool(imessage.State(session=None))["chart"]["schema"]
+    assert "chart_catalog" in schema["description"]
+    assert "never calculate an indicator yourself" in schema["description"]
+    assert {"start", "end", "indicators"} <= set(schema["parameters"]["properties"])
+
+
+def test_catalog_tool_finds_indicators_by_name_alias_or_idea():
+    handler = imessage.catalog_tool()["chart_catalog"]["handler"]
+    boll = json.loads(handler({"query": "bollinger"}))["data"]["matches"][0]
+    assert boll["name"] == "BBANDS" and boll["drawn"] == "on the price" and "timeperiod" in boll["parameters"]
+    chan = {m["name"] for m in json.loads(handler({"query": "channel"}))["data"]["matches"]}
+    assert {"KC", "DONCHIAN"} <= chan
+    common = {m["name"] for m in json.loads(handler({}))["data"]["matches"]}
+    assert {"RSI", "MACD", "BBANDS"} <= common
+    assert json.loads(handler({"query": "elliott wave"}))["data"]["matches"] == []

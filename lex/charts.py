@@ -156,6 +156,21 @@ def check_days(days) -> int:
     return days
 
 
+def _clean_history(symbol: str, df):
+    """Float OHLCV on a tz-naive index, or a ChartError for missing data or a hole in it."""
+    if df is None or len(df) == 0 or "close" not in df.columns:
+        raise ChartError(f"no price history for {symbol}: wrong symbol, or the data feed "
+                         "returned nothing (see the log if the symbol is right)")
+    df = df.copy()
+    df.index = df.index.tz_localize(None) if getattr(df.index, "tz", None) else df.index
+    df = df.astype({c: float for c in df.columns if c in ("open", "high", "low", "close", "volume")})
+    df = df[df["close"].notna()]
+    if len(df) > 1 and (df.index.to_series().diff().dt.days.max() or 0) > _MAX_GAP_DAYS:
+        raise ChartError(f"price data for {symbol} has a gap longer than {_MAX_GAP_DAYS} days "
+                         "(part of the history failed to load); not drawing a misleading line")
+    return df
+
+
 def load_closes(symbol, days, fetch=None, today: date | None = None, warmup: int = 0):
     """(symbol, all closes fetched, closes inside the last `days`) for one symbol.
 
@@ -170,18 +185,39 @@ def load_closes(symbol, days, fetch=None, today: date | None = None, warmup: int
         df = fetch(symbol, today - timedelta(days=days + int(warmup * 1.5)), today)
     except Exception as e:
         raise ChartError(f"price data unavailable for {symbol}: {e}") from e
-    if df is None or len(df) == 0 or "close" not in df.columns:
-        raise ChartError(f"no price history for {symbol}: wrong symbol, or the data feed "
-                         "returned nothing (see the log if the symbol is right)")
-    close = df["close"].astype(float).dropna()
-    close.index = close.index.tz_localize(None) if getattr(close.index, "tz", None) else close.index
-    if len(close) > 1 and (close.index.to_series().diff().dt.days.max() or 0) > _MAX_GAP_DAYS:
-        raise ChartError(f"price data for {symbol} has a gap longer than {_MAX_GAP_DAYS} days "
-                         "(part of the history failed to load); not drawing a misleading line")
+    close = _clean_history(symbol, df)["close"]
     shown = close[close.index >= close.index.max() - timedelta(days=days)]
     if len(shown) < 20:
         raise ChartError(f"only {len(shown)} trading days of data for {symbol}; too few to chart")
     return symbol, close, shown
+
+
+def parse_day(value, name: str) -> date:
+    try:
+        return date.fromisoformat(str(value))
+    except ValueError as e:
+        raise ChartError(f"{name} must be a date like 2026-09-01") from e
+
+
+def load_bars(symbol, start: date, end: date, warmup_days: int = 0, fetch=None):
+    """(symbol, all OHLCV fetched, OHLCV inside [start, end]) for one symbol.
+
+    `warmup_days` extra calendar days are fetched before `start` so indicators are
+    valid from the first bar shown. Same refusals as load_closes.
+    """
+    symbol = check_symbol(symbol)
+    fetch = fetch or _fetch_prices
+    try:
+        df = fetch(symbol, start - timedelta(days=warmup_days), end)
+    except Exception as e:
+        raise ChartError(f"price data unavailable for {symbol}: {e}") from e
+    bars = _clean_history(symbol, df)
+    shown = bars[(bars.index >= datetime.combine(start, datetime.min.time()))
+                 & (bars.index < datetime.combine(end + timedelta(days=1), datetime.min.time()))]
+    if len(shown) < 20:
+        raise ChartError(f"only {len(shown)} trading days of data for {symbol} in that window; "
+                         "too few to chart")
+    return symbol, bars, shown
 
 
 def render_price(symbol: str, days: int = 365, fetch=_fetch_prices, today: date | None = None) -> dict:
