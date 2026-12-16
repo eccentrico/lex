@@ -4,7 +4,10 @@ The bridge (bridge/src, TypeScript) owns the Photon connection and the sender
 allowlist; this process owns the conversation. Protocol, one JSON object per line:
 
     bridge -> lex   {"id": "<message id>", "text": "<what the user typed>"}
-    lex -> bridge   {"id": "<same id>",   "text": "<reply>"}
+    lex -> bridge   {"id": "<same id>",   "text": "<reply>", "react": "<tapback>"}
+
+`react` is optional: one of REACTIONS, chosen by the model through the `react`
+tool, applied by the bridge to the user's message.
 
 Messages are answered one at a time, in order. stdout carries the protocol and
 nothing else — anything that prints stray text is pointed at stderr.
@@ -23,6 +26,7 @@ from pathlib import Path
 
 from lex import chat, llm, sessions
 from lex.paths import lex_home
+from lex.tools.common import _err, _ok
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +40,9 @@ PHONE_TOOL_NAMES = frozenset({
     "deep_research", "research_history", "research_get",
     "fund_research", "fund_research_history", "fund_research_get",
     "watchlist_status", "mf_watchlist_status"})
+
+# iMessage's native tapbacks; bridge/src/format.ts maps each to its emoji.
+REACTIONS = ("love", "like", "dislike", "laugh", "emphasize", "question")
 
 # How much history the model sees. The session file keeps everything; this only
 # bounds what a never-ending text thread feeds back into every request.
@@ -52,6 +59,31 @@ HELP = """Just ask me anything about the market, a stock or a fund.
 class State:
     session: Path
     messages: list = field(default_factory=list)
+    reaction: str | None = None   # tapback chosen this turn, sent with the reply
+
+
+def reaction_tool(state: State) -> dict:
+    """The phone-only `react` tool: records a tapback on `state` for the bridge."""
+    def handler(args: dict, **kwargs) -> str:
+        kind = str(args.get("kind", "")).strip().lower()
+        if kind not in REACTIONS:
+            return _err(f"kind must be one of: {', '.join(REACTIONS)}")
+        state.reaction = kind
+        return _ok({"queued": kind, "note": "applied to the user's message with your reply"})
+    return {"react": {
+        "schema": {
+            "name": "react",
+            "description": ("Add an iMessage tapback to the user's message, sent along with "
+                            "your reply (never instead of it). At most one per turn, and only "
+                            "when it says something words wouldn't: like = noted/done, "
+                            "emphasize = urgent or surprising, question = you need them to "
+                            "clarify, laugh = genuine humour, love/dislike = rarely. Most "
+                            "turns need none."),
+            "parameters": {"type": "object", "properties": {
+                "kind": {"type": "string", "enum": list(REACTIONS)}},
+                "required": ["kind"]},
+        },
+        "handler": handler}}
 
 
 def plain(text: str) -> str:
@@ -127,6 +159,7 @@ def _reports(args: list) -> str:
 def handle(client, model, state: State, tools: dict, text: str) -> str:
     """One inbound message -> one reply string. Never raises."""
     text = (text or "").strip()
+    state.reaction = None
     if not text:
         return ""
     try:
@@ -146,6 +179,7 @@ def handle(client, model, state: State, tools: dict, text: str) -> str:
                                     channel=CHANNEL))
     except Exception:
         logger.exception("imessage turn failed")
+        state.reaction = None
         return "Something went wrong on my side — try again in a moment."
 
 
@@ -162,7 +196,10 @@ def serve(client, model, state: State, tools: dict, inp, out) -> None:
             logger.warning("ignoring malformed protocol line")
             continue
         reply = handle(client, model, state, tools, text)
-        out.write(json.dumps({"id": mid, "text": reply}) + "\n")
+        payload = {"id": mid, "text": reply}
+        if state.reaction:
+            payload["react"] = state.reaction
+        out.write(json.dumps(payload) + "\n")
         out.flush()
 
 
@@ -174,9 +211,10 @@ def main() -> None:
     out = sys.stdout
     sys.stdout = sys.stderr  # a stray print must never corrupt the protocol
     from lex.tools import TOOLS
+    state = open_state()
     tools = {k: v for k, v in TOOLS.items() if k in PHONE_TOOL_NAMES}
-    serve(llm.make_client(), llm.default_model(), open_state(), tools,
-          sys.stdin, out)
+    tools.update(reaction_tool(state))
+    serve(llm.make_client(), llm.default_model(), state, tools, sys.stdin, out)
 
 
 if __name__ == "__main__":

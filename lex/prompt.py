@@ -271,7 +271,11 @@ asks for depth. No tables, headings or code blocks; plain sentences and simple \
 "-" bullets only. Portfolio, order-book, memory and watchlist-edit tools are NOT \
 available on this channel: if asked, say so and point to the terminal. After a \
 deep_research call give the verdict, the top three risks and what would change \
-your mind, and mention that "/research SYMBOL" sends the full brief."""
+your mind, and mention that "/research SYMBOL" sends the full brief.
+You can tapback the user's message with the react tool. It goes alongside your \
+reply, never instead of it. Use it sparingly — most replies need none: like for \
+"noted"/"done", emphasize for something time-critical or genuinely surprising in \
+the data, question when you need them to clarify. Never react to every message."""
 
 _CHANNELS = {"imessage": IMESSAGE_CHANNEL}
 

@@ -98,3 +98,77 @@ def test_serve_protocol_skips_garbage_and_echoes_ids(lex_home_tmp):
     imessage.serve(FakeClient("r"), "m", state, _tools(), io.StringIO(lines), out)
     replies = [json.loads(line) for line in out.getvalue().splitlines()]
     assert replies == [{"id": "a", "text": "r"}, {"id": "b", "text": "r"}]
+
+
+# --- tapback reactions -------------------------------------------------------
+
+class ReactingClient:
+    """Turn 1: the model calls react(kind); turn 2: it answers `reply`."""
+    def __init__(self, kind, reply="Noted."):
+        self.kind, self.reply, self.n = kind, reply, 0
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+    def _create(self, **kw):
+        self.n += 1
+        if self.n % 2 == 1:
+            call = SimpleNamespace(
+                id=f"c{self.n}", type="function",
+                function=SimpleNamespace(name="react", arguments=json.dumps({"kind": self.kind})),
+                model_dump=lambda: {"id": f"c{self.n}", "type": "function",
+                                    "function": {"name": "react",
+                                                 "arguments": json.dumps({"kind": self.kind})}})
+            msg = SimpleNamespace(content="", tool_calls=[call])
+        else:
+            msg = SimpleNamespace(content=self.reply, tool_calls=None)
+        return SimpleNamespace(choices=[SimpleNamespace(message=msg)])
+
+
+def _phone_tools(state):
+    return {**_tools(), **imessage.reaction_tool(state)}
+
+
+def test_react_tool_is_phone_only_and_lists_the_native_tapbacks():
+    assert "react" not in TOOLS and "react" not in imessage.PHONE_TOOL_NAMES
+    state = imessage.State(session=None)
+    schema = imessage.reaction_tool(state)["react"]["schema"]
+    assert schema["parameters"]["properties"]["kind"]["enum"] == list(imessage.REACTIONS)
+    assert set(imessage.REACTIONS) == {"love", "like", "dislike", "laugh", "emphasize", "question"}
+
+
+def test_react_tool_records_valid_kinds_and_rejects_others():
+    state = imessage.State(session=None)
+    handler = imessage.reaction_tool(state)["react"]["handler"]
+    assert json.loads(handler({"kind": "Like"}))["success"] and state.reaction == "like"
+    bad = json.loads(handler({"kind": "heart-eyes"}))
+    assert not bad["success"] and "one of" in bad["error"] and state.reaction == "like"
+
+
+def test_serve_sends_the_reaction_with_the_reply_then_clears_it(lex_home_tmp):
+    state = imessage.open_state()
+    out = io.StringIO()
+    imessage.serve(ReactingClient("like"), "m", state, _phone_tools(state),
+                   io.StringIO(json.dumps({"id": "a", "text": "ok, thanks"}) + "\n"), out)
+    assert json.loads(out.getvalue()) == {"id": "a", "text": "Noted.", "react": "like"}
+    # the next turn starts clean: no stale reaction
+    out2 = io.StringIO()
+    imessage.serve(FakeClient("Sure"), "m", state, _phone_tools(state),
+                   io.StringIO(json.dumps({"id": "b", "text": "and now?"}) + "\n"), out2)
+    assert json.loads(out2.getvalue()) == {"id": "b", "text": "Sure"}
+
+
+def test_a_failed_turn_never_carries_a_reaction(lex_home_tmp):
+    state = imessage.open_state()
+    state.reaction = "love"
+    out = io.StringIO()
+    imessage.serve(FakeClient(fail=True), "m", state, _phone_tools(state),
+                   io.StringIO(json.dumps({"id": "a", "text": "hi"}) + "\n"), out)
+    assert "react" not in json.loads(out.getvalue())
+
+
+def test_phone_prompt_tells_the_model_when_to_react(lex_home_tmp):
+    state = imessage.open_state()
+    client = FakeClient("ok")
+    imessage.handle(client, "m", state, _phone_tools(state), "hello")
+    system = client.calls[0]["messages"][0]["content"]
+    assert "react tool" in system and "Never react to every message" in system
+    assert "react" in {t["function"]["name"] for t in client.calls[0]["tools"]}
