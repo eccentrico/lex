@@ -181,14 +181,16 @@ def search(query: str = "", limit: int = 8) -> list[Spec]:
 
 
 def _number(value, key):
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ChartError(f"{key} must be a number")
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ChartError(f"{key} must be a finite number")
     return value
 
 
 def check_params(spec: Spec, given: dict | None) -> dict:
     """Defaults overlaid with the caller's values, each checked against its type and bounds."""
     out = dict(spec.params)
+    if given is not None and not isinstance(given, dict):
+        raise ChartError('params must be an object like {"period": 14}')
     for raw_key, value in (given or {}).items():
         key = PARAM_ALIASES.get(str(raw_key).lower(), str(raw_key).lower())
         if spec.name == "BBANDS" and key in BBANDS_WIDTH_WORDS:
@@ -230,6 +232,9 @@ def compute(spec: Spec, bars: pd.DataFrame, params: dict) -> pd.DataFrame:
     missing = [c for c in spec.inputs if c not in bars.columns]
     if missing:
         raise ChartError(f"{spec.name} needs {', '.join(missing)} data, which isn't available here")
+    if "volume" in spec.inputs and not (bars["volume"].fillna(0) > 0).any():
+        raise ChartError(f"{spec.name} needs traded volume, and this symbol has none (indices don't trade "
+                         "as such); use a price-only indicator, or the index's ETF")
     fn = abstract.Function(spec.name)
     try:
         fn.parameters = params
@@ -255,7 +260,7 @@ def label(spec: Spec, params: dict) -> str:
 
 
 def _r(x, n=2):
-    return None if x is None or (isinstance(x, float) and math.isnan(x)) else round(float(x), n)
+    return None if x is None or not math.isfinite(float(x)) else round(float(x), n)
 
 
 def facts(spec: Spec, params: dict, out: pd.DataFrame, close: pd.Series, start) -> dict:

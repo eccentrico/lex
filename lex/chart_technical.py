@@ -17,7 +17,7 @@ from lex.charts import ChartError
 
 MAX_INDICATORS = 4
 DEFAULT_DAYS = 180
-_OVERLAY_COLOURS = (charts._ORANGE, "#14917e", "#c2185b", charts._PURPLE)
+_OVERLAY_COLOURS = (charts._ORANGE, "#14917e", "#c2185b", charts._PURPLE, "#2f6fd0", "#8a6d1d", "#d4492e", "#5b6b7a")
 _PANEL_COLOURS = (charts._INK, charts._ORANGE, "#14917e", "#c2185b")
 _BAND = "#6f8fbf"
 
@@ -51,7 +51,10 @@ def _requests(args: dict) -> list[tuple]:
             raise ChartError("each indicator needs a name, e.g. {\"name\": \"RSI\"}")
         spec = indicators.resolve(item["name"])
         params = indicators.check_params(spec, item.get("params"))
-        out.append((spec, params))
+        if (spec.name, params) in out:
+            raise ChartError(f"{indicators.label(spec, params)} is listed twice; ask for it once")
+        out.append((spec.name, params))
+    out = [(indicators.catalog()[n], p) for n, p in out]
     overlays = sum(s.placement == "overlay" for s, _ in out)
     panels = len(out) - overlays
     if overlays > indicators.MAX_OVERLAYS or panels > indicators.MAX_PANELS:
@@ -59,6 +62,10 @@ def _requests(args: dict) -> list[tuple]:
                          f"and {indicators.MAX_PANELS} panels under it (you asked for {overlays} and "
                          f"{panels}); drop some and ask for them in a second chart")
     return out
+
+
+def _price(v: float) -> str:
+    return f"₹{v:,.2f}" if abs(v) < 10 else f"₹{v:,.1f}"       # a ₹1.27 stock is not "₹1.3"
 
 
 def _compact(v: float) -> str:
@@ -94,7 +101,7 @@ def render_technical(args: dict, fetch=None, today: date | None = None) -> dict:
     px = float(close.median())
     overlays = [c for c in computed if c[0].placement == "overlay"]
     panels = [c for c in computed if c[0].placement == "panel"]
-    dropped, legend = [], []
+    dropped, legend, used = [], [], 0
     thin = 1.0 if len(shown) <= 300 else 0.7 if len(shown) <= 800 else 0.55
 
     heights = [3.4] + [1.15] * len(panels)
@@ -122,8 +129,9 @@ def render_technical(args: dict, fetch=None, today: date | None = None) -> dict:
             if o.style in ("upper", "lower"):
                 ax.plot(s.index, s.values, lw=1.4, color=_BAND, zorder=3)
             else:
-                (line,) = ax.plot(s.index, s.values, lw=1.9 * thin, zorder=3,
-                                  color=_OVERLAY_COLOURS[(k + i) % 4 if multi else k % 4],
+                colour = _OVERLAY_COLOURS[used % len(_OVERLAY_COLOURS)]
+                used += 1
+                (line,) = ax.plot(s.index, s.values, lw=1.9 * thin, zorder=3, color=colour,
                                   ls="--" if o.style == "dashed" else "-")
                 if in_legend:
                     legend.append((line, f"{tag}: {o.name}" if multi else tag))
@@ -134,18 +142,19 @@ def render_technical(args: dict, fetch=None, today: date | None = None) -> dict:
             ax.fill_between(win.index, win[bands[0]], win[bands[1]], color=_BAND, alpha=0.10, zorder=1)
         lines = [o for o in drawn if o.style not in ("upper", "lower")]
         if len(drawn) == 1 and lines and not in_legend:
-            end_labels.append((float(win[lines[0].name].dropna().iloc[-1]), tag, _OVERLAY_COLOURS[k % 4]))
+            end_labels.append((float(win[lines[0].name].dropna().iloc[-1]), tag, colour))
     if legend:
         ax.legend(handles=[h for h, _ in legend], labels=[t for _, t in legend], loc="upper left",
                   fontsize=8.5, frameon=True, framealpha=0.85, edgecolor="none")
-    pad = (hi - lo) * 0.06
+    pad = (hi - lo) * 0.06 or max(abs(hi) * 0.01, 0.01)        # a flat price still needs a frame
     f_lo, f_hi = lo - pad, hi + pad
     ax.set_ylim(f_lo, f_hi)
     digits = 0 if (f_hi - f_lo) >= 10 else 1 if (f_hi - f_lo) >= 1 else 2
     ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"₹{v:,.{digits}f}"))
     x0, x1 = mdates.date2num(shown.index[0]), mdates.date2num(shown.index[-1])
-    ax.set_xlim(x0 - (x1 - x0) * 0.02, x1 + (x1 - x0) * 0.19)
-    end_labels.append((float(close.iloc[-1]), charts._fmt(float(close.iloc[-1]), "₹"), charts._INK))
+    end_labels.append((float(close.iloc[-1]), _price(float(close.iloc[-1])), charts._INK))
+    room = min(0.02 + 0.03 * max(len(t) for _, t, _ in end_labels), 0.36)       # as wide as the longest label
+    ax.set_xlim(x0 - (x1 - x0) * 0.02, x1 + (x1 - x0) * room)
     inside = [e for e in end_labels if f_lo <= e[0] <= f_hi]
     charts._end_labels(ax, x1 + (x1 - x0) * 0.025, inside, f_lo, f_hi, size=11)
 

@@ -272,3 +272,17 @@ def test_labels_are_short_and_say_the_parameters():
     assert I.label(cat["MACD"], cat["MACD"].params) == "MACD 12/26/9"
     assert I.label(cat["RSI"], {"timeperiod": 9}) == "RSI 9"
     assert I.label(cat["OBV"], {}) == "OBV"
+
+
+@pytest.mark.parametrize("params", [{"period": float("inf")}, {"period": float("nan")}, [14], "14", 14])
+def test_malformed_parameters_are_refused_never_crash(params):
+    with pytest.raises(ChartError):
+        I.check_params(I.catalog()["RSI"], params)
+
+
+@pytest.mark.parametrize("name", ["OBV", "MFI", "VWAP", "AD"])
+def test_indicators_that_need_volume_are_refused_when_there_is_none_traded(name):
+    d = bars()
+    d["volume"] = 0.0                                   # what the feed returns for an index
+    with pytest.raises(ChartError, match="needs traded volume"):
+        I.compute(I.catalog()[name], d, I.catalog()[name].params)

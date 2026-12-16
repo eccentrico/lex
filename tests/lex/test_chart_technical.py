@@ -104,3 +104,45 @@ def test_missing_talib_gives_an_install_hint(monkeypatch):
     monkeypatch.setitem(__import__("sys").modules, "talib", None)
     with pytest.raises(ChartError, match="pip install"):
         indicators.catalog()
+
+
+def test_the_same_indicator_twice_is_refused(feed, lex_home_tmp):
+    with pytest.raises(ChartError, match="listed twice"):
+        render(feed, indicators=["rsi", {"name": "RSI", "params": {"period": 14}}])
+    render(feed, indicators=[{"name": "ema", "params": {"period": 9}}, {"name": "ema", "params": {"period": 21}}])
+
+
+def test_every_line_on_a_busy_chart_gets_its_own_colour(feed, lex_home_tmp, monkeypatch):
+    plt, _ = charts._pyplot()
+    seen = []
+    real = plt.Axes.plot
+    monkeypatch.setattr(plt.Axes, "plot", lambda self, *a, **k: seen.append(k.get("color")) or real(self, *a, **k))
+    render(feed, indicators=["ichimoku", "supertrend", "donchian"])
+    overlay_colours = [c for c in seen if c in T._OVERLAY_COLOURS]
+    assert len(overlay_colours) == len(set(overlay_colours)) >= 5
+
+
+def test_a_perfectly_flat_price_renders_and_reports_finite_numbers(feed, lex_home_tmp):
+    import json
+    data = feed.data.copy()
+    data[["open", "high", "low", "close"]] = 100.0
+    out = T.render_technical({"symbol": "ITC", "days": 120, "indicators": ["bollinger", "rsi", "adx"]},
+                             fetch=lambda s, a, b: data[data.index >= pd.Timestamp(a)], today=TODAY)
+    json.dumps(out["summary"], allow_nan=False)            # no NaN/Infinity may reach the model
+
+
+@pytest.mark.parametrize("value,text", [(1.274, "₹1.27"), (9.99, "₹9.99"), (298.24, "₹298.2"),
+                                        (79526.84, "₹79,526.8")])
+def test_last_price_label_keeps_the_precision_a_cheap_stock_needs(value, text):
+    assert T._price(value) == text
+
+
+def test_an_index_without_volume_refuses_volume_indicators_but_draws_the_rest(feed, lex_home_tmp):
+    data = feed.data.copy()
+    data["volume"] = 0.0
+    fetch = lambda s, a, b: data[data.index >= pd.Timestamp(a)]  # noqa: E731
+    with pytest.raises(ChartError, match="needs traded volume"):
+        T.render_technical({"symbol": "NIFTY 50", "days": 120, "indicators": ["rsi", "obv"]},
+                           fetch=fetch, today=TODAY)
+    T.render_technical({"symbol": "NIFTY 50", "days": 120, "indicators": ["rsi", "macd"]},
+                       fetch=fetch, today=TODAY)
