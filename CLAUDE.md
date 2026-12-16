@@ -103,8 +103,12 @@ Two layers:
    - `services/indian_data/` — NSE/BSE sessions, announcements, events,
      earnings calendar, FII/DII flows, sector indices, screener/fundamental
      service, symbol mapping, analyst estimates
-   - `services/valuation/dcf.py` (+ `sector_wacc_india.py`) — DCF valuation
-     recipe used by the `finance-analysis` playbook
+   - `services/valuation/dcf.py` (+ `sector_wacc_india.py`) — DCF
+     scenario grid behind the `dcf_valuation` tool: growth x WACC fair values
+     plus the growth the price implies, from Screener cash flows (FCF is built
+     from the cash-flow lines; shares = market cap / price). Never a point
+     estimate; refuses banks/lenders and non-positive base FCF; net debt
+     excludes investments (the result says so)
    - `services/kite_auth.py`, `services/kite_data.py` — Kite Connect auth
      (TOTP, non-interactive) and data access
    - `services/market_calendar.py` — NSE trading calendar
@@ -132,8 +136,8 @@ through the real pipeline against a scripted LLM — no network, no Kite.
 Subagents spawned via `delegate_research` (`lex/delegate.py`) get a
 restricted tool set — `RESEARCH_TOOL_NAMES` in `lex/delegate.py` — read-only
 market data only (symbol search, quotes, history, overview, fundamentals,
-events, corporate actions, ownership signals, peers, technicals, web
-search/fetch): no portfolio/watchlist tools, no memory writes, no saved
+events, corporate actions, ownership signals, peers, technicals, dcf_valuation,
+web search/fetch): no portfolio/watchlist tools, no memory writes, no saved
 research (a pass that can read our previous verdict is not an independent
 look), no recursive delegation. This is what keeps prompt injection via a
 subagent's web research from reaching anything stateful. If you add a new

@@ -11,7 +11,10 @@ RESEARCH_TOOL_NAMES = frozenset({
     # public market structure, nothing about the user. Saved-research tools
     # (research_history/research_get) stay out on purpose — a pass that can
     # read our previous verdict stops being an independent look.
-    "corporate_actions", "ownership_signals", "peer_comparison", "technicals"})
+    "corporate_actions", "ownership_signals", "peer_comparison", "technicals",
+    # scenario grid from public financials + the model's own assumptions: no
+    # user data, no saved verdicts, no web, nothing stateful.
+    "dcf_valuation"})
 
 # Same isolation rationale, fund side: read-only fund/web data only, no
 # mf_watchlist, no fund_research_history/get, no recursive delegation.

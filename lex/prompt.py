@@ -89,9 +89,12 @@ Call mf_watchlist_status only when asked something along these lines — not on 
 greeting."""
 
 ANALYSIS = """## Valuation
-For DCF or deep valuation questions use fundamentals data and \
-services/valuation conventions: state assumptions (growth, WACC, terminal) \
-explicitly and give a sensitivity range, never a single point value."""
+For DCF or deep valuation questions call dcf_valuation: it returns a grid of fair \
+values across growth and discount-rate scenarios plus the growth the current price \
+already implies. State the assumptions, quote the range, never a single point \
+value, and carry its warnings into your answer. It refuses banks and lenders (use \
+price/book against ROE) and companies with no positive free cash flow — say so \
+rather than improvising a number."""
 
 GROWW = """## Groww (secondary data source)
 groww_quote and groww_price_history mirror market_quote/price_history but hit \
@@ -134,7 +137,9 @@ window (market_events); dividends, splits, buybacks and upcoming board meetings 
 (ownership_signals); analyst estimates and any revisions.
 Run peer_comparison before you call a multiple high or low, and technicals \
 before you describe a move as a re-rating — both are cheap and both stop the \
-later passes arguing in a vacuum.
+later passes arguing in a vacuum. For a non-financial company with positive \
+free cash flow, run dcf_valuation and record the grid, the growth the price \
+implies and its warnings as a valuation block; if it refuses, record why.
 Numbers with dates and units, sourced. Where a pillar is unavailable, say so \
 explicitly rather than skipping it silently."""
 
@@ -161,6 +166,9 @@ that would apply to any listed company is a failed pass. Steelman, never \
 strawman: no argument you would not make with your own money on the line. \
 Where the bull case survives your attack, say so — a bear pass that finds \
 nothing real is more useful than a manufactured one.
+Where the earlier passes lean on valuation, test it: call dcf_valuation with \
+harsher growth and a higher discount rate and say what growth the current price \
+needs — an assumption the business has never delivered is the bear case.
 Close with the three things most likely to make this a bad investment, ranked, \
 each with likelihood and impact."""
 
