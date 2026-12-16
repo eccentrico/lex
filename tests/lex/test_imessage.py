@@ -287,3 +287,33 @@ def test_a_failed_turn_never_carries_images(lex_home_tmp):
     imessage.serve(FakeClient(fail=True), "m", state, _phone_tools(state),
                    io.StringIO(json.dumps({"id": "a", "text": "hi"}) + "\n"), out)
     assert "images" not in json.loads(out.getvalue())
+
+
+def test_chart_tool_routes_line_and_bar_to_the_spec_renderer(monkeypatch):
+    seen = []
+    monkeypatch.setattr(imessage.charts, "render_spec", lambda args: seen.append(args) or {
+        "file": "ITC_BAR-0123456789.png", "summary": {"kind": args["kind"], "note": "mind the FY25 jump"}})
+    state = imessage.State(session=None)
+    spec = {"kind": "bar", "series": [{"source": "fundamental", "symbol": "ITC", "metric": "net_profit"}]}
+    out = json.loads(imessage.chart_tool(state)["chart"]["handler"](spec))
+    assert out["success"] and seen == [spec] and state.images == ["ITC_BAR-0123456789.png"]
+    assert "mind the FY25 jump" in out["data"]["note"] and "state the key figures" in out["data"]["note"]
+
+
+def test_chart_tool_schema_lists_the_kinds_and_metrics_the_model_may_use():
+    schema = imessage.chart_tool(imessage.State(session=None))["chart"]["schema"]
+    props = schema["parameters"]["properties"]
+    assert props["kind"]["enum"] == ["price", "line", "bar"]
+    item = props["series"]["items"]["properties"]
+    assert item["source"]["enum"] == ["price", "fundamental"]
+    assert set(item["metric"]["enum"]) == set(imessage.chart_data.METRICS)
+    assert "never supply data" in schema["description"]
+
+
+def test_chart_refusals_reach_the_model_as_advice(monkeypatch):
+    def refuse(args):
+        raise imessage.charts.ChartError("series mix units; use one unit per chart")
+    monkeypatch.setattr(imessage.charts, "render_spec", refuse)
+    state = imessage.State(session=None)
+    out = json.loads(imessage.chart_tool(state)["chart"]["handler"]({"kind": "line", "series": []}))
+    assert not out["success"] and "one unit per chart" in out["error"] and state.images == []

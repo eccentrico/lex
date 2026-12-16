@@ -10,10 +10,11 @@ Files go to one directory, `charts_dir()`; the bridge sends only files from it,
 by bare file name, and deletes them after sending.
 """
 import logging
+import math
 import re
 import time
 import uuid
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from lex.paths import lex_home
@@ -26,6 +27,7 @@ _STALE_AFTER_S = 24 * 3600
 _FIG_INCHES = (5.4, 6.75)         # x 200 dpi = 1080 x 1350 px
 _INK, _ORANGE, _PURPLE, _GREY = "#14233c", "#e08a00", "#7b3fa0", "#666666"
 _BIG_MOVE_PCT = 10.0              # a one-day move this large is flagged, never drawn silently
+_SWING_PCT = {"annual": 50.0, "quarterly": 100.0}   # period-on-period change worth a warning
 _FRAME_PAD = 0.12                 # margin above/below the price range, as a share of it
 
 
@@ -114,6 +116,16 @@ def _date_ticks(first: date, last: date, short: bool, most: int = 5) -> list[dat
     return months[::step]
 
 
+def _date_axis(ax, mdates, first: date, last: date, days: int) -> None:
+    short = days <= 90
+    picked = _date_ticks(first, last, short)
+    ax.set_xticks([mdates.date2num(d) for d in picked])
+    ax.set_xticklabels([
+        d.strftime("%d %b" if short else "%b")
+        + (d.strftime(" '%y") if not short and (d.month == 1 or i == 0 or days > 400) else "")
+        for i, d in enumerate(picked)])
+
+
 def _frame(p_lo: float, p_hi: float) -> tuple[float, float]:
     """The y-range: set by the price alone, so an average can never squash it."""
     span = (p_hi - p_lo) or max(p_hi * 0.01, 0.01)
@@ -130,28 +142,32 @@ def _spread(ys: list[float], gap: float) -> list[float]:
     return out
 
 
-def render_price(symbol: str, days: int = 365, fetch=_fetch_prices, today: date | None = None) -> dict:
-    """Close price with 50/200-day averages over the last `days`.
-
-    The averages are computed on extra history before the window so they are
-    aligned to the dates and start at the left edge, not 50 days in. Lines are
-    labelled at their right end (no legend over the data). The price alone sets
-    the frame: an average that leaves it runs off the edge (and loses its label,
-    or isn't drawn at all if it never enters), and the summary reports its latest
-    value as `averages_off_frame`. Returns {"file", "summary"}; `file` is a bare
-    name inside charts_dir().
-    """
+def check_symbol(symbol) -> str:
     symbol = str(symbol or "").strip().upper()
     if not re.fullmatch(r"[A-Z0-9][A-Z0-9&_. -]{0,24}", symbol):
         raise ChartError("symbol must be a plain NSE symbol such as ITC")
+    return symbol
+
+
+def check_days(days) -> int:
     lo, hi = MAX_POINTS_DAYS
     if not isinstance(days, int) or isinstance(days, bool) or not lo <= days <= hi:
         raise ChartError(f"days must be a whole number between {lo} and {hi}")
-    plt, mdates = _pyplot()
+    return days
+
+
+def load_closes(symbol, days, fetch=None, today: date | None = None, warmup: int = 0):
+    """(symbol, all closes fetched, closes inside the last `days`) for one symbol.
+
+    `warmup` extra sessions are fetched before the window (for moving averages).
+    Raises ChartError for a bad symbol/window, missing data, a hole in the history,
+    or too few sessions to draw.
+    """
+    symbol, days = check_symbol(symbol), check_days(days)
+    fetch = fetch or _fetch_prices
     today = today or date.today()
-    warmup = int(max(MA_WINDOWS) * 1.5)   # calendar days, covers weekends/holidays
     try:
-        df = fetch(symbol, today - timedelta(days=days + warmup), today)
+        df = fetch(symbol, today - timedelta(days=days + int(warmup * 1.5)), today)
     except Exception as e:
         raise ChartError(f"price data unavailable for {symbol}: {e}") from e
     if df is None or len(df) == 0 or "close" not in df.columns:
@@ -165,7 +181,23 @@ def render_price(symbol: str, days: int = 365, fetch=_fetch_prices, today: date 
     shown = close[close.index >= close.index.max() - timedelta(days=days)]
     if len(shown) < 20:
         raise ChartError(f"only {len(shown)} trading days of data for {symbol}; too few to chart")
+    return symbol, close, shown
 
+
+def render_price(symbol: str, days: int = 365, fetch=_fetch_prices, today: date | None = None) -> dict:
+    """Close price with 50/200-day averages over the last `days`.
+
+    The averages are computed on extra history before the window so they are
+    aligned to the dates and start at the left edge, not 50 days in. Lines are
+    labelled at their right end (no legend over the data). The price alone sets
+    the frame: an average that leaves it runs off the edge (and loses its label,
+    or isn't drawn at all if it never enters), and the summary reports its latest
+    value as `averages_off_frame`. Returns {"file", "summary"}; `file` is a bare
+    name inside charts_dir().
+    """
+    symbol, close, shown = load_closes(symbol, days, fetch, today, warmup=max(MA_WINDOWS))
+    plt, mdates = _pyplot()
+    today = today or date.today()
     p_lo, p_hi = float(shown.min()), float(shown.max())
     f_lo, f_hi = _frame(p_lo, p_hi)
     averages, off_frame = {}, {}
@@ -215,13 +247,7 @@ def render_price(symbol: str, days: int = 365, fetch=_fetch_prices, today: date 
             ax.spines[side].set_visible(False)
         digits = 0 if (f_hi - f_lo) >= 10 else 1 if (f_hi - f_lo) >= 1 else 2   # no ".0" on whole-rupee ticks
         ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"₹{v:,.{digits}f}"))
-        short = days <= 90
-        picked = _date_ticks(shown.index[0].date(), shown.index[-1].date(), short)
-        ax.set_xticks([mdates.date2num(d) for d in picked])
-        ax.set_xticklabels([
-            d.strftime("%d %b" if short else "%b")
-            + (d.strftime(" '%y") if not short and (d.month == 1 or i == 0 or days > 400) else "")
-            for i, d in enumerate(picked)])
+        _date_axis(ax, mdates, shown.index[0].date(), shown.index[-1].date(), days)
         fig.text(0.03, 0.012, f"Daily close · Kite · {today:%d %b %Y}", fontsize=10, color=_GREY)
         fig.tight_layout(rect=(0, 0.03, 1, 1))
         name = f"{re.sub('[^A-Z0-9]+', '_', symbol)}-{uuid.uuid4().hex[:10]}.png"
@@ -252,4 +278,254 @@ def render_price(symbol: str, days: int = 365, fetch=_fetch_prices, today: date 
                      "and say it could be a real event or an unadjusted split/bonus — don't assert which")
     if notes:
         summary["note"] = "; ".join(notes)
+    return {"file": name, "summary": summary}
+
+
+# --- multi-series charts: line and bar, from named sources (lex/chart_data.py) ---------
+
+_PALETTE = (_INK, _ORANGE, "#14917e", "#c2185b")
+_UNIT_WORDS = {"₹ cr": "₹ crore", "%": "%", "₹": "₹ per share"}
+
+
+def _fmt(value, unit: str) -> str:
+    if value is None:
+        return ""
+    if unit == "%":
+        return f"{value:.1f}%"
+    if unit == "₹":
+        return f"₹{value:,.1f}"
+    if unit.startswith("index"):
+        return f"{value:.0f}"
+    return f"{value:,.0f}"
+
+
+def _title(series) -> str:
+    syms = list(dict.fromkeys(s.symbol for s in series))
+    if series[0].kind == "price":
+        return " vs ".join(syms)
+    from lex.chart_data import METRICS
+    words = list(dict.fromkeys(METRICS[s.metric][2] for s in series))
+    if len(series) == 1:
+        return f"{syms[0]} {words[0]}"
+    if len(words) == 1:
+        return f"{' vs '.join(syms)} {words[0]}"
+    if len(syms) == 1:
+        return f"{syms[0]} {' vs '.join(words)}"
+    return ", ".join(s.name for s in series)
+
+
+def _start_figure(plt, title: str, subtitle: str, footer: str):
+    fig, ax = plt.subplots(figsize=_FIG_INCHES, dpi=200)
+    ax.set_title(title, fontsize=19 if len(title) <= 22 else 15, fontweight="bold", loc="left", pad=34)
+    ax.text(0, 1.02, subtitle, transform=ax.transAxes, fontsize=11.5, color=_GREY, va="bottom")
+    ax.grid(alpha=0.25)
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(False)
+    ax.tick_params(labelsize=12)
+    fig.text(0.03, 0.012, footer, fontsize=10, color=_GREY)
+    return fig, ax
+
+
+def _save(fig, plt, stem: str) -> str:
+    name = f"{re.sub('[^A-Z0-9]+', '_', stem.upper())[:24] or 'CHART'}-{uuid.uuid4().hex[:10]}.png"
+    prune()
+    fig.savefig(charts_dir() / name, facecolor="white")
+    plt.close(fig)
+    return name
+
+
+def _end_labels(ax, x_pos, items, f_lo, f_hi, size=12):
+    """items: (y, text, colour). Spread vertically so labels never overlap."""
+    frac = [(y - f_lo) / (f_hi - f_lo) for y, _, _ in items]
+    for (_, text, colour), f in zip(items, _spread(frac, 0.06)):
+        ax.text(x_pos, f_lo + f * (f_hi - f_lo), text, color=colour, fontsize=size,
+                fontweight="bold", va="center", ha="left")
+
+
+def _swings(name: str, labels, row, frequency: str) -> list[dict]:
+    """Period-on-period jumps in a reported figure: often an exceptional gain or a
+    demerger, not the business, so the model is told to say so and not assert which."""
+    out, limit = [], _SWING_PCT[frequency]
+    prev = None
+    for lab, v in zip(labels, row):
+        if v is not None and prev is not None and prev[1] > 0 and v > 0:
+            pct = (v / prev[1] - 1) * 100
+            if abs(pct) >= limit:
+                out.append({"series": name, "period": lab, "change_pct": round(pct, 1)})
+        if v is not None:
+            prev = (lab, v)
+    return out
+
+
+def _big_moves(name: str, xs, ys) -> list[dict]:
+    out = []
+    for i in range(1, len(ys)):
+        if ys[i - 1]:
+            pct = (ys[i] / ys[i - 1] - 1) * 100
+            if abs(pct) >= _BIG_MOVE_PCT:
+                out.append({"series": name, "date": f"{xs[i]:%Y-%m-%d}", "change_pct": round(pct, 2)})
+    return out
+
+
+def _draw_price_lines(plt, mdates, series, days, today):
+    n = len(series)
+    thin = 1.0 if len(series[0].x) <= 300 else 0.7 if len(series[0].x) <= 800 else 0.55
+    rebased = series[0].unit.startswith("index")
+    label = f"{round(days / 365, 1):g}y" if days >= 365 else f"{days}d"
+    fig, ax = _start_figure(
+        plt, _title(series),
+        f"{label}, daily close" + (", rebased to 100" if rebased else ""),
+        f"Daily close · Kite · {today:%d %b %Y}")
+    lo = min(min(s.y) for s in series)
+    hi = max(max(s.y) for s in series)
+    f_lo, f_hi = _frame(lo, hi)
+    for s, colour in zip(series, _PALETTE):
+        ax.plot(s.x, s.y, lw=3.2 * thin, color=colour, solid_capstyle="round", zorder=3)
+        ax.plot([s.x[-1]], [s.y[-1]], "o", ms=8, color=colour, zorder=4)
+    ax.set_ylim(f_lo, f_hi)
+    x0 = min(mdates.date2num(s.x[0]) for s in series)
+    x1 = max(mdates.date2num(s.x[-1]) for s in series)
+    if rebased:      # only across the data: a line into the label area would strike through the labels
+        ax.hlines(100, x0, x1, color=_GREY, lw=1.2, ls=(0, (4, 4)), zorder=1)
+    ax.set_xlim(x0 - (x1 - x0) * 0.02, x1 + (x1 - x0) * (0.30 if n > 1 else 0.16))
+    _end_labels(ax, x1 + (x1 - x0) * 0.025,
+                [(s.y[-1], f"{s.name} {_fmt(s.y[-1], s.unit)}" if n > 1 else _fmt(s.y[-1], s.unit), c)
+                 for s, c in zip(series, _PALETTE)], f_lo, f_hi)
+    ax.yaxis.set_major_formatter(plt.FuncFormatter(
+        lambda v, _: f"{v:.0f}" if rebased else f"₹{v:,.0f}"))
+    _date_axis(ax, mdates, min(s.x[0] for s in series).date(), max(s.x[-1] for s in series).date(), days)
+    fig.tight_layout(rect=(0, 0.03, 1, 1))
+    return fig
+
+
+def _period_axis(series):
+    """Union of the series' periods, oldest first: [(period, label)]."""
+    from lex.chart_data import _period_date, period_label
+    seen = {p for s in series for p in s.x}
+    ordered = sorted(seen, key=lambda p: _period_date(p) or datetime.min)
+    return [(p, period_label(p, series[0].frequency)) for p in ordered]
+
+
+def _draw_figures(plt, series, kind, today):
+    n = len(series)
+    periods = _period_axis(series)
+    labels = [lab for _, lab in periods]
+    values = [[dict(zip(s.x, s.y)).get(p) for p, _ in periods] for s in series]
+    unit = series[0].unit
+    freq = series[0].frequency
+    fig, ax = _start_figure(
+        plt, _title(series),
+        f"{_UNIT_WORDS.get(unit, unit)}, {freq}, {labels[0]}–{labels[-1]}",
+        f"Consolidated · Screener · {today:%d %b %Y}")
+    idx = list(range(len(periods)))
+    allv = [v for row in values for v in row if v is not None]
+    y_lo, y_hi = min(allv + [0.0]), max(allv + [0.0])
+    span = (y_hi - y_lo) or 1.0
+    if kind == "bar":
+        width = 0.8 / n
+        for k, (row, colour) in enumerate(zip(values, _PALETTE)):
+            xs = [i - 0.4 + width * (k + 0.5) for i in idx]
+            heights = [v if v is not None else 0 for v in row]
+            bars = ax.bar(xs, heights, width * 0.92, color=colour, zorder=3, label=series[k].name)
+            if len(periods) * n <= 8:
+                for rect, v in zip(bars, row):
+                    if v is not None:
+                        ax.text(rect.get_x() + rect.get_width() / 2,
+                                v + (span * 0.015 if v >= 0 else -span * 0.015),
+                                _fmt(v, unit), ha="center", va="bottom" if v >= 0 else "top",
+                                fontsize=11, fontweight="bold", color=colour)
+        ax.set_ylim(y_lo - (span * 0.1 if y_lo < 0 else 0), y_hi + span * 0.12)
+        ax.set_xlim(-0.6, len(periods) - 0.4)
+    else:
+        for k, (row, colour) in enumerate(zip(values, _PALETTE)):
+            pts = [(i, v) for i, v in zip(idx, row) if v is not None]
+            ax.plot([i for i, _ in pts], [v for _, v in pts], lw=3.2, color=colour,
+                    marker="o", ms=8, zorder=3, label=series[k].name)
+        ax.set_ylim(y_lo - span * 0.1, y_hi + span * 0.12)
+        ax.set_xlim(-0.4, len(periods) - 1 + (0.3 if n == 1 else 0.9))
+        ends = []
+        for row, s, colour in zip(values, series, _PALETTE):
+            last = next((v for v in reversed(row) if v is not None), None)
+            if last is not None:
+                ends.append((last, _fmt(last, unit) if n == 1 else f"{s.name} {_fmt(last, unit)}", colour))
+        lo_y, hi_y = ax.get_ylim()
+        _end_labels(ax, len(periods) - 1 + 0.15, ends, lo_y, hi_y)
+    if y_lo < 0:
+        ax.axhline(0, color=_GREY, lw=1.2, zorder=2)
+    keep = max(1, math.ceil(len(periods) / 6))                      # thin labels, always keep the latest
+    shown = [i for i in idx if (len(idx) - 1 - i) % keep == 0]
+    ax.set_xticks(shown)
+    ax.set_xticklabels([labels[i] for i in shown])
+    ax.yaxis.set_major_formatter(plt.FuncFormatter(
+        lambda v, _: f"{v:.0f}%" if unit == "%" else f"₹{v:,.0f}" if unit == "₹" else f"{v:,.0f}"))
+    if n > 1 and kind == "bar":
+        ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.09), ncol=n, frameon=False, fontsize=12)
+    fig.tight_layout(rect=(0, 0.03, 1, 1))
+    return fig, labels, values
+
+
+def render_spec(args: dict, fetch_prices=None, get_tables=None, today: date | None = None) -> dict:
+    """Line or bar chart of one or more series the tool fetches itself.
+
+    Returns {"file", "summary"} like render_price. `args`: kind (line|bar),
+    series [...], days / rebase (price series). See lex/chart_data.py.
+    """
+    from lex import chart_data
+    kind = str(args.get("kind", "")).strip().lower()
+    if kind not in ("line", "bar"):
+        raise ChartError("kind must be price, line or bar")
+    series, notes = chart_data.build_series(args, fetch_prices, get_tables, today)
+    if kind == "bar" and series[0].kind != "fundamental":
+        raise ChartError("bar charts are for reported figures (source fundamental); "
+                         "use kind line for prices")
+    plt, mdates = _pyplot()
+    today = today or date.today()
+    summary: dict = {"kind": kind, "series": []}
+    if series[0].kind == "price":
+        days = args.get("days", 365)
+        fig = _draw_price_lines(plt, mdates, series, days, today)
+        big = []
+        for s in series:
+            change = round(s.y[-1] / s.y[0] * 100 - 100, 1)
+            entry = {"name": s.name, "change_pct": change,
+                     "last_close": round((s.raw_first or s.y[0]) * s.y[-1] / s.y[0], 2)}
+            summary["series"].append(entry)
+            big += _big_moves(s.name, s.x, s.y)
+        summary.update(window=f"{days}d", **{"from": f"{series[0].x[0]:%Y-%m-%d}",
+                                             "to": f"{series[0].x[-1]:%Y-%m-%d}"})
+        if len(series) == 2:
+            a, b = summary["series"]
+            summary["gap_pct_points"] = {"leader": a["name"] if a["change_pct"] >= b["change_pct"] else b["name"],
+                                         "points": round(abs(a["change_pct"] - b["change_pct"]), 1)}
+        if big:
+            summary["large_one_day_moves"] = big
+            notes.append(f"one-day move(s) of {_BIG_MOVE_PCT:.0f}%+ are in the data: mention them, and "
+                         "say it could be a real event or an unadjusted split/bonus — don't assert which")
+    else:
+        fig, labels, values = _draw_figures(plt, series, kind, today)
+        swings = []
+        for s, row in zip(series, values):
+            swings += _swings(s.name, labels, row, s.frequency) if s.unit != "%" else []
+        for s, row in zip(series, values):
+            got = [(lab, v) for lab, v in zip(labels, row) if v is not None]
+            first, last = got[0][1], got[-1][1]
+            entry = {"name": s.name, "unit": s.unit, "values": {lab: round(v, 2) for lab, v in got}}
+            if s.unit != "%" and first:
+                entry["change_pct"] = round((last / first - 1) * 100, 1) if first > 0 else None
+            if s.frequency == "annual" and s.unit != "%":
+                entry["cagr_pct"] = chart_data.cagr_pct(first, last, len(got) - 1)
+            summary["series"].append(entry)
+        summary.update(frequency=series[0].frequency, periods=[labels[0], labels[-1]],
+                       basis="consolidated, from Screener")
+        if swings:
+            summary["unusual_swings"] = swings
+            notes.append("a reported figure jumped sharply between periods: say which period and by "
+                         "how much, and that one-offs (exceptional gains, demergers, write-offs) "
+                         "can cause it; don't assert the cause")
+        if any(v is None for row in values for v in row):
+            notes.append("some periods are not reported for every series; they are gaps in the picture")
+    if notes:
+        summary["note"] = "; ".join(notes)
+    stem = "-".join(dict.fromkeys(s.symbol for s in series))
+    name = _save(fig, plt, f"{stem}_{kind}")
     return {"file": name, "summary": summary}
