@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { Spectrum, typing } from "spectrum-ts";
 import { imessage } from "@spectrum-ts/imessage";
-import { mask, normalizeSender, parseAllowlist, splitText } from "./format.ts";
+import { mask, normalizeSender, parseAllowlist, splitText, tapbackEmoji } from "./format.ts";
 import { LexProcess } from "./lex.ts";
 
 // Fail closed: with no allowlist anyone registered on the Photon project could
@@ -41,16 +41,23 @@ async function handle(space: any, message: any) {
   const nudge = () => space.send(typing()).catch(() => {});
   void nudge();
   const ticker = setInterval(nudge, TYPING_EVERY_MS);
-  let reply: string;
+  let reply: { text: string; react?: string };
   try {
     reply = await lex.ask(message.id, text);
   } catch (err) {
     console.error(`[bridge] lex failed for ${message.id}:`, (err as Error).message);
-    reply = "I couldn't reach my research engine just now. Please try again in a minute.";
+    reply = { text: "I couldn't reach my research engine just now. Please try again in a minute." };
   } finally {
     clearInterval(ticker);
   }
-  for (const part of splitText(reply)) await space.send(part);
+  // Tapback first, best effort: a failed reaction must never cost the answer.
+  const emoji = tapbackEmoji(reply.react);
+  if (emoji) {
+    await message.react?.(emoji).catch((err: Error) =>
+      console.warn(`[bridge] reaction failed for ${message.id}:`, err.message),
+    );
+  }
+  for (const part of splitText(reply.text)) await space.send(part);
 }
 
 console.log(`[bridge] up — ${allowed.size} allowed sender(s)`);
@@ -70,6 +77,13 @@ for await (const [space, message] of app.messages) {
     continue;
   }
   console.log(`[bridge] ${type} from ${mask(sender)} (${m.id})`);
+
+  // Read receipts are never automatic: without this the sender only ever sees
+  // "Delivered". iMessage marks the whole chat read. Only allowlisted senders
+  // get one, so a stranger can't use us to confirm the number is live.
+  void m.read?.().catch((err: Error) =>
+    console.warn(`[bridge] read receipt failed for ${m.id}:`, err.message),
+  );
 
   if (type !== "text") {
     void (space as any).send("I can only read text messages for now.").catch(() => {});

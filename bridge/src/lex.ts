@@ -1,9 +1,12 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
 
+/** What Lex answers: the text, and optionally a tapback name for the user's message. */
+export type LexReply = { text: string; react?: string };
+
 type Waiter = {
   child: ChildProcessWithoutNullStreams;
-  resolve: (text: string) => void;
+  resolve: (reply: LexReply) => void;
   reject: (err: Error) => void;
   timer: NodeJS.Timeout;
 };
@@ -32,7 +35,7 @@ export class LexProcess {
     this.child = child;
 
     createInterface({ input: child.stdout }).on("line", (line) => {
-      let msg: { id?: string; text?: string };
+      let msg: { id?: string; text?: string; react?: string };
       try {
         msg = JSON.parse(line);
       } catch {
@@ -42,7 +45,7 @@ export class LexProcess {
       if (!w || !msg.id) return;
       clearTimeout(w.timer);
       this.waiting.delete(msg.id);
-      w.resolve(msg.text ?? "");
+      w.resolve({ text: msg.text ?? "", react: msg.react });
     });
 
     // Lex logs to its own file; anything on stderr is a startup error or crash.
@@ -65,9 +68,9 @@ export class LexProcess {
     }
   }
 
-  ask(id: string, text: string): Promise<string> {
+  ask(id: string, text: string): Promise<LexReply> {
     const child = this.child ?? this.start();
-    return new Promise<string>((resolve, reject) => {
+    return new Promise<LexReply>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.waiting.delete(id);
         reject(new Error("Lex timed out"));

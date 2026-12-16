@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mask, normalizeSender, parseAllowlist, splitText } from "./format.ts";
+import { mask, normalizeSender, parseAllowlist, splitText, tapbackEmoji } from "./format.ts";
 
 test("short text is one part", () => {
   assert.deepEqual(splitText("hello"), ["hello"]);
@@ -35,4 +35,13 @@ test("empty or missing allowlist is empty", () => {
 test("mask shows only the tail", () => {
   assert.equal(mask("+919876543210"), "…3210");
   assert.equal(mask("ab"), "****");
+});
+
+test("tapback names map to iMessage's native emoji, anything else to nothing", () => {
+  assert.equal(tapbackEmoji("like"), "👍");
+  assert.equal(tapbackEmoji("emphasize"), "‼️");
+  assert.equal(tapbackEmoji("question"), "❓");
+  for (const bad of ["thumbs", "", "constructor", "__proto__", undefined, null, 5]) {
+    assert.equal(tapbackEmoji(bad), undefined);
+  }
 });

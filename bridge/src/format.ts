@@ -42,3 +42,18 @@ export function normalizeSender(id: string): string {
 export function mask(id: string): string {
   return id.length <= 4 ? "****" : `…${id.slice(-4)}`;
 }
+
+/** iMessage's native tapbacks, by the names lex/imessage.py (REACTIONS) uses. */
+const TAPBACKS: Record<string, string> = {
+  love: "❤️",
+  like: "👍",
+  dislike: "👎",
+  laugh: "😂",
+  emphasize: "‼️",
+  question: "❓",
+};
+
+/** The emoji for a tapback name, or undefined for anything unrecognised. */
+export function tapbackEmoji(kind: unknown): string | undefined {
+  return typeof kind === "string" && Object.hasOwn(TAPBACKS, kind) ? TAPBACKS[kind] : undefined;
+}
