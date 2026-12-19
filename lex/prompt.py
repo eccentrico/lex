@@ -102,7 +102,16 @@ Groww's Trade API instead of Kite's. They are NOT a default choice — reach for
 them only when the user explicitly asks to cross-check a number against Groww, \
 or says Kite's feed looks wrong. Never call them just because a Kite call \
 failed; that would be silent failover, which this integration deliberately \
-does not do."""
+does not do.
+
+Exchanges. symbol_search and the quote/history tools look a name up on NSE first \
+and on BSE only when NSE does not list it, so a company listed only on BSE is \
+still found. A result with "exchange": "BSE" is a BSE price: say so ("on BSE"), \
+and do not call it the NSE price. BSE-only names often have thinner coverage \
+(news, filings, analyst data, peers); name what is missing instead of filling it. \
+If symbol_search returns two rows with same_symbol_different_company, one ticker \
+means two different companies: do not pick for the user. Ask which company they \
+mean, naming both, unless they already named one."""
 
 EVIDENCE_RULES = """Evidence discipline — applies to every line you write:
 - Tag each non-obvious claim with where it came from: the tool plus a date or \

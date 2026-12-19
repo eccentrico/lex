@@ -117,3 +117,45 @@ def test_tools_dict_shape():
     for name, t in TOOLS.items():
         assert t["schema"]["name"] == name
         assert callable(t["handler"])
+
+
+BSE_DF = pd.DataFrame([
+    {"tradingsymbol": "NSE", "name": "NATIONAL STOCK EXCHANGE OF IND", "exchange": "BSE", "instrument_type": "EQ"},
+    {"tradingsymbol": "INFY", "name": "INFOSYS LIMITED", "exchange": "BSE", "instrument_type": "EQ"},
+    {"tradingsymbol": "FOCUS", "name": "FOCUS BUSINESS SOLUTION LIMITE", "exchange": "BSE", "instrument_type": "EQ"},
+])
+NSE_DF = pd.concat([DF, pd.DataFrame([
+    {"tradingsymbol": "FOCUS", "name": "FOCUS LIGHTG & FIXTRS", "exchange": "NSE", "instrument_type": "EQ"},
+])], ignore_index=True)
+
+
+def test_a_bse_only_company_is_found_and_marked_bse():
+    out = search_symbols("national stock exchange", instruments_df=NSE_DF, bse_df=BSE_DF)
+    assert out[0]["tradingsymbol"] == "NSE" and out[0]["exchange"] == "BSE"
+
+
+def test_a_company_on_both_exchanges_comes_back_once_as_nse():
+    out = search_symbols("infy", instruments_df=NSE_DF, bse_df=BSE_DF)
+    assert [(o["tradingsymbol"], o["exchange"]) for o in out] == [("INFY", "NSE")]
+
+
+def test_one_symbol_two_companies_returns_both_flagged():
+    out = search_symbols("focus", instruments_df=NSE_DF, bse_df=BSE_DF)
+    assert [(o["exchange"], o.get("same_symbol_different_company")) for o in out] == \
+        [("NSE", True), ("BSE", True)]
+    assert "BUSINESS" in out[1]["name"]
+
+
+def test_without_a_bse_list_search_is_nse_only_as_before():
+    out = search_symbols("national stock exchange", instruments_df=NSE_DF)
+    assert all(o["exchange"] == "NSE" for o in out)
+
+
+def test_price_history_names_the_exchange_when_it_is_not_nse():
+    df = pd.DataFrame({"date": ["2026-07-01"], "open": [1.0], "high": [2.0],
+                       "low": [0.5], "close": [1.5], "volume": [100]})
+    with patch("services.kite_data.kite_data.get_historical_data", return_value=df), \
+         patch("services.kite_data.kite_data.exchange_of", return_value="BSE"):
+        out = json.loads(handle_price_history(
+            {"symbol": "NSE", "from_date": "2026-07-01", "to_date": "2026-07-10"}))
+    assert out["data"]["exchange"] == "BSE"

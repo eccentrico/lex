@@ -221,7 +221,7 @@ def get_bse_token(nse_symbol: str) -> Optional[str]:
     if not nse_symbol or not isinstance(nse_symbol, str):
         return None
 
-    symbol = nse_symbol.strip().upper()
+    symbol = nse_symbol.strip().upper().removeprefix("BSE:").removeprefix("NSE:")
 
     # Check static mapping first
     token = NSE_TO_BSE_TOKEN.get(symbol)
@@ -236,6 +236,16 @@ def get_bse_token(nse_symbol: str) -> Optional[str]:
                 return token
         except Exception as e:
             logger.debug(f"Could not fetch BSE token for {symbol} from Angel: {e}")
+
+    # A company listed only on BSE has no NSE symbol to map from; Kite's BSE
+    # list carries the scrip code Screener and BSE key companies by.
+    try:
+        from services.kite_data import kite_data
+        token = kite_data.bse_scrip_code(symbol)
+        if token:
+            return token
+    except Exception as e:
+        logger.debug(f"Could not look up {symbol} in Kite's BSE list: {e}")
 
     logger.warning(f"No BSE token mapping for NSE symbol: {symbol}")
     return None

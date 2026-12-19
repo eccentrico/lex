@@ -5,33 +5,86 @@ from typing import Optional
 from lex.tools.common import _ok, _err
 
 
-def search_symbols(query: str, limit: int = 5, instruments_df=None) -> list:
+def _tiers(eq, q: str, limit: int) -> list:
+    """Matches in one exchange's equity list, best first: (tier, record).
+
+    tier 0 exact symbol, 1 symbol prefix, 2 name contains the query,
+    3 fuzzy name (stdlib difflib, no new dependency).
+    """
+    sym = eq["tradingsymbol"].str.upper()
+    name = eq["name"].astype(str).str.upper()
+    found: dict = {}
+    for tier, rows in (
+        (0, eq[sym == q]),
+        (1, eq[sym.str.startswith(q)]),
+        (2, eq[name.str.contains(q, regex=False, na=False)]),
+        (3, eq[name.isin(set(difflib.get_close_matches(q, name.tolist(), n=limit, cutoff=0.6)))]),
+    ):
+        for rec in rows.to_dict("records"):
+            found.setdefault(rec["tradingsymbol"], (tier, rec))
+    return sorted(found.values(), key=lambda t: t[0])
+
+
+def _same_company(a: str, b: str, symbol: str) -> bool:
+    """Do two exchange listings of one symbol look like the same company?
+
+    BSE and NSE spell names differently ("BHARAT HEAVY ELECTRICALS" / "BHEL"),
+    so only clearly different names count as a clash: both informative (not
+    just the ticker) and little overlap. FOCUS is Focus Business Solution on
+    BSE and Focus Lighting & Fixtures on NSE; a shared first word is not enough.
+    A heavily abbreviated name ("HDFC AMC") can still be flagged: that costs
+    one clarifying question, where a missed clash would answer for the wrong
+    company.
+    """
+    a, b = a.strip().upper(), b.strip().upper()
+    if a == symbol or b == symbol or not a or not b:
+        return True
+    return difflib.SequenceMatcher(None, a, b).ratio() >= 0.5
+
+
+def _row(rec: dict, exchange: str) -> dict:
+    return {"tradingsymbol": rec["tradingsymbol"], "name": rec["name"],
+            "exchange": exchange, "instrument_type": "EQ"}
+
+
+def search_symbols(query: str, limit: int = 5, instruments_df=None, bse_df=None) -> list:
+    """Company name or symbol -> listings, NSE first and BSE as the fallback.
+
+    A name listed on both exchanges is returned once, as NSE. A BSE-only
+    company comes back with exchange "BSE". When one symbol means different
+    companies on the two exchanges both rows come back, flagged
+    `same_symbol_different_company`, so the caller asks which is meant.
+    """
     if instruments_df is None:
         from services.kite_data import kite_data
         instruments_df = kite_data._get_instruments()
+        if bse_df is None:
+            try:
+                bse_df = kite_data._get_bse_instruments()
+            except Exception:
+                bse_df = None  # BSE list unavailable: NSE-only answers, as before
     df = instruments_df
     eq = df[(df["exchange"] == "NSE") & (df["instrument_type"] == "EQ")]
     q = query.strip().upper()
 
-    # 1) exact / prefix symbol match
-    exact = eq[eq["tradingsymbol"].str.upper() == q]
-    if len(exact):
-        return exact.head(limit).to_dict("records")
-    prefix = eq[eq["tradingsymbol"].str.upper().str.startswith(q)]
-
-    # 2) substring on company name
-    name_hit = eq[eq["name"].str.upper().str.contains(q, regex=False, na=False)]
-
-    # 3) fuzzy on company name (stdlib difflib — no new dependency)
-    names = eq["name"].str.upper().tolist()
-    fuzzy_names = set(difflib.get_close_matches(q, names, n=limit, cutoff=0.6))
-    fuzzy = eq[eq["name"].str.upper().isin(fuzzy_names)]
-
-    import pandas as pd
-    merged = pd.concat([prefix, name_hit, fuzzy]).drop_duplicates("tradingsymbol")
-    return merged.head(limit)[
-        ["tradingsymbol", "name", "exchange", "instrument_type"]
-    ].to_dict("records")
+    nse = [(t, _row(r, "NSE")) for t, r in _tiers(eq, q, limit)]
+    nse_by_symbol = {r["tradingsymbol"]: r for _, r in nse}
+    bse = []
+    if bse_df is not None and len(bse_df):
+        for t, rec in _tiers(bse_df, q, limit):
+            row = _row(rec, "BSE")
+            twin = nse_by_symbol.get(row["tradingsymbol"])
+            if twin is None:
+                bse.append((t, row))
+            elif not _same_company(row["name"], twin["name"], row["tradingsymbol"]):
+                twin["same_symbol_different_company"] = True
+                row["same_symbol_different_company"] = True
+                bse.append((t, row))
+            # same company on both exchanges: NSE row stands for it
+    merged = sorted(nse + bse, key=lambda t: t[0])  # stable: NSE before BSE per tier
+    if merged and merged[0][0] == 0:
+        merged = [m for m in merged if m[0] == 0]
+    return [row for _, row in merged[:limit]]
 
 
 def handle_symbol_search(args: dict, **kwargs) -> str:
@@ -61,7 +114,11 @@ def handle_price_history(args: dict, **kwargs) -> str:
             interval=args.get("interval", "day"),
         )
         rows = df.to_dict("records") if df is not None and len(df) else []
-        return _ok({"symbol": args["symbol"].upper(), "rows": rows})
+        out = {"symbol": args["symbol"].upper(), "rows": rows}
+        exchange = kite_data.exchange_of(out["symbol"])
+        if exchange and exchange != "NSE":
+            out["exchange"] = exchange
+        return _ok(out)
     except Exception as e:
         return _err(e)
 
