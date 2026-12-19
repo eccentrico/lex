@@ -113,8 +113,10 @@ def handle_technicals(args: dict) -> str:
         lows = [float(low) for low in df["low"].tolist()] if "low" in df else closes
         volumes = [float(v) for v in df["volume"].tolist()] if "volume" in df else []
         returns = _returns(closes)
+        exchange = kite_data.exchange_of(symbol)
         return _ok({
             "symbol": symbol,
+            **({"exchange": exchange} if exchange and exchange != "NSE" else {}),
             "last_close": round(closes[-1], 2),
             "sessions": len(closes),
             "as_of": str(df.index[-1]) if len(df.index) else None,

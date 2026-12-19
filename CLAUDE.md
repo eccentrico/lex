@@ -220,6 +220,15 @@ uses `get_holdings(strict=True)` so it can never read as "no holdings".
 
 ## Notable gotchas
 
+- Exchanges: a bare symbol is NSE if NSE lists it, else BSE (`kite_data.resolve`).
+  `NSE:X`/`BSE:X` is taken as written. Kite labels all ~13,000 BSE rows `EQ`,
+  bonds included, so only scrip codes 500000-599999 count as equities
+  (`_get_bse_instruments`). A BSE-only company's Screener/BSE code is its Kite
+  `exchange_token` (`bse_scrip_code`, used by `get_bse_token` after the static table);
+  it is never borrowed for an NSE-listed name, because one symbol can be two
+  companies (FOCUS). Search flags that as `same_symbol_different_company`. NSE-only
+  feeds (NSE announcements, earnings calendar, FII flows) stay empty for BSE-only names.
+
 - `market_events` "corporate_actions" is a real corporate-actions feed
   (`services/indian_data/corporate_actions.py`, NSE with a BSE-announcement
   fallback — check each row's `source`); insider (PIT) trades live under

@@ -89,6 +89,10 @@ def _token_file() -> str:
     )
 
 
+# Kite lists ~13,000 BSE rows as "EQ", bonds included; equities are this scrip-code band.
+BSE_EQUITY_CODES = (500000, 600000)
+
+
 def _qkey(symbol: str) -> str:
     """Kite quote key: exchange-qualified symbols (BSE:SENSEX) pass through,
     bare ones are NSE."""
@@ -128,6 +132,8 @@ class KiteDataService:
         self._token_saved_at: Optional[datetime] = None  # when the current token was obtained
         self._instruments_cache: Optional[pd.DataFrame] = None
         self._instruments_cache_time: Optional[datetime] = None
+        self._bse_cache: Optional[pd.DataFrame] = None
+        self._bse_cache_time: Optional[datetime] = None
         self._mf_instruments_cache: Optional[pd.DataFrame] = None
         self._mf_instruments_cache_time: Optional[datetime] = None
         self._cache_ttl: timedelta = timedelta(hours=24)  # Cache instruments for 24 hours
@@ -261,6 +267,8 @@ class KiteDataService:
             # Clear instruments cache to force refresh
             self._instruments_cache = None
             self._instruments_cache_time = None
+            self._bse_cache = None
+            self._bse_cache_time = None
     
     def _is_token_stale(self) -> bool:
         """Return True if the current token is older than _token_max_age (6h) or was never set."""
@@ -376,6 +384,94 @@ class KiteDataService:
                 return self._instruments_cache
             raise
 
+    def _get_bse_instruments(self) -> pd.DataFrame:
+        """BSE equities only (cached like the NSE list).
+
+        Kite labels all ~13,000 BSE rows "EQ", bonds and debentures included.
+        Real equities sit in the 500000-599999 scrip-code band, which is
+        also what Screener and BSE's own feeds key companies by.
+        """
+        if (self._bse_cache is not None and self._bse_cache_time is not None and
+                datetime.now() - self._bse_cache_time < self._cache_ttl):
+            return self._bse_cache
+        if not self._access_token:
+            raise RuntimeError("Not authenticated. Call set_access_token() first.")
+        try:
+            df = pd.DataFrame(self._kite.instruments("BSE"))
+            code = pd.to_numeric(df["exchange_token"], errors="coerce")
+            df = df[(df["segment"] == "BSE") & (code >= BSE_EQUITY_CODES[0])
+                    & (code < BSE_EQUITY_CODES[1])
+                    & ~df["name"].astype(str).str.match(r"^\d")].reset_index(drop=True)
+            self._bse_cache, self._bse_cache_time = df, datetime.now()
+            logger.info(f"Fetched and cached {len(df)} BSE equities")
+            return df
+        except Exception as e:
+            logger.error(f"Error fetching BSE instruments: {e}")
+            if self._bse_cache is not None:
+                logger.warning("Using expired BSE instruments cache")
+                return self._bse_cache
+            raise
+
+    def resolve(self, symbol: str) -> Optional[tuple]:
+        """(exchange, tradingsymbol) for a symbol, or None when neither lists it.
+
+        An explicit "NSE:X" / "BSE:X" is taken as written. A bare symbol is
+        NSE if NSE lists it, else BSE. This is what keeps every caller that
+        passes bare symbols working: stocks on both exchanges behave exactly
+        as before, and only BSE-only names take the new path.
+        """
+        s = symbol.strip().upper()
+        if ":" in s:
+            exchange, _, sym = s.partition(":")
+            return (exchange, sym.strip()) if exchange in ("NSE", "BSE") else None
+        nse = self._get_instruments()
+        if len(nse[(nse["tradingsymbol"] == s) & (nse["exchange"] == "NSE")
+                   & (nse["instrument_type"] == "EQ")]):
+            return ("NSE", s)
+        try:
+            bse = self._get_bse_instruments()
+        except Exception:
+            return None
+        if len(bse[bse["tradingsymbol"] == s]):
+            return ("BSE", s)
+        return None
+
+    def exchange_of(self, symbol: str) -> Optional[str]:
+        """The exchange a symbol resolves to; None when unknown or unreachable."""
+        try:
+            hit = self.resolve(symbol)
+        except Exception:
+            return None
+        return hit[0] if hit else None
+
+    def bse_scrip_code(self, symbol: str) -> Optional[str]:
+        """BSE scrip code for a symbol that is listed on BSE and not on NSE.
+
+        Deliberately not for NSE-listed names: a BSE symbol can be a different
+        company (FOCUS is two unrelated firms), so only an unambiguous
+        BSE-only name is answered from Kite's BSE list.
+        """
+        try:
+            hit = self.resolve(symbol)
+            if not hit or hit[0] != "BSE":
+                return None
+            bse = self._get_bse_instruments()
+            rows = bse[bse["tradingsymbol"] == hit[1]]
+            return str(rows.iloc[0]["exchange_token"]) if len(rows) else None
+        except Exception:
+            return None
+
+    def _quote_key(self, symbol: str) -> str:
+        """Kite quote key for a symbol, exchange-qualified."""
+        if ":" not in symbol:
+            try:
+                hit = self.resolve(symbol)
+            except Exception:
+                hit = None
+            if hit:
+                return f"{hit[0]}:{hit[1]}"
+        return _qkey(symbol)
+
     def _get_mf_instruments(self) -> pd.DataFrame:
         """
         Get and cache the mutual fund scheme master + latest NAV from Kite Connect.
@@ -458,21 +554,26 @@ class KiteDataService:
             Instrument token or None if not found
         """
         try:
-            instruments = self._get_instruments()
-            # Remove NSE: prefix if present
-            clean_symbol = symbol.replace("NSE:", "").strip().upper()
-            
-            # Find matching instrument
-            match = instruments[
-                (instruments["tradingsymbol"] == clean_symbol) &
-                (instruments["exchange"] == "NSE") &
-                (instruments["instrument_type"] == "EQ")
-            ]
-            
+            hit = self.resolve(symbol)
+            if hit is None:
+                logger.warning(f"Instrument token not found for symbol: {symbol}")
+                return None
+            exchange, clean_symbol = hit
+            if exchange == "BSE":
+                instruments = self._get_bse_instruments()
+                match = instruments[instruments["tradingsymbol"] == clean_symbol]
+            else:
+                instruments = self._get_instruments()
+                match = instruments[
+                    (instruments["tradingsymbol"] == clean_symbol) &
+                    (instruments["exchange"] == "NSE") &
+                    (instruments["instrument_type"] == "EQ")
+                ]
+
             if len(match) > 0:
                 token = int(match.iloc[0]["instrument_token"])
                 return token
-            
+
             logger.warning(f"Instrument token not found for symbol: {symbol}")
             return None
             
@@ -527,12 +628,12 @@ class KiteDataService:
             if not token:
                 return None
             
-            # Format: "NSE:RELIANCE" or just token
-            ltp_data = self._kite.ltp(f"NSE:{symbol.replace('NSE:', '').strip()}")
+            # Exchange-qualified key: "NSE:RELIANCE", or "BSE:..." for BSE-only names
+            price_key = self._quote_key(symbol)
+            ltp_data = self._kite.ltp(price_key)
             
             if isinstance(ltp_data, dict):
                 # Extract price from response
-                price_key = f"NSE:{symbol.replace('NSE:', '').strip()}"
                 if price_key in ltp_data:
                     price = float(ltp_data[price_key].get("last_price", 0))
                     if price <= 0:
@@ -595,7 +696,7 @@ class KiteDataService:
         def _fetch_quotes():
             """Inner function to fetch quotes."""
             # Format symbols with NSE: prefix
-            formatted_symbols = [_qkey(s) for s in symbols]
+            formatted_symbols = [self._quote_key(s) for s in symbols]
             
             # Batch fetch quotes
             quotes_data = self._kite.quote(formatted_symbols)
@@ -603,7 +704,7 @@ class KiteDataService:
             # Parse and structure the response
             result = {}
             for symbol in symbols:
-                quote_key = _qkey(symbol)
+                quote_key = self._quote_key(symbol)
                 
                 if quote_key in quotes_data:
                     quote = quotes_data[quote_key]
@@ -616,6 +717,7 @@ class KiteDataService:
                     change_pct = (change / prev_close * 100) if prev_close else 0
                     
                     result[symbol] = {
+                        "exchange": quote_key.partition(":")[0],
                         "last_price": float(last_price),
                         "open": float(ohlc.get("open", 0)),
                         "high": float(ohlc.get("high", 0)),
